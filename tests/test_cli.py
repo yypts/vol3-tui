@@ -51,6 +51,81 @@ def test_download_flag_overrides_config_only_for_the_run():
     assert _resolve_download_symbols(True, False) is False
 
 
+def test_vol2_engine_flags_are_parsed():
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "memory.raw",
+            "--engine",
+            "vol2",
+            "--vol2-command",
+            "/opt/volatility2/volatility",
+            "--vol2-python",
+            "/usr/bin/python2.7",
+            "--vol2-path",
+            "/opt/volatility2",
+            "--vol2-profile",
+            "Win7SP1x64",
+        ]
+    )
+    assert args.engine == "vol2"
+    assert args.vol2_command == "/opt/volatility2/volatility"
+    assert args.vol2_python == "/usr/bin/python2.7"
+    assert args.vol2_path == "/opt/volatility2"
+    assert args.vol2_profile == "Win7SP1x64"
+    defaults = parser.parse_args(["memory.raw"])
+    assert defaults.engine is None
+    assert defaults.vol2_command is None
+    assert defaults.vol2_profile is None
+
+
+def test_cli_passes_vol2_overrides_to_the_app(tmp_path, monkeypatch):
+    import vol3_tui.app as app_module
+
+    captured: dict[str, object] = {}
+
+    class FakeApp:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def run(self):
+            return None
+
+    monkeypatch.setattr(app_module, "Vol3TuiApp", FakeApp)
+    image = tmp_path / "memory.raw"
+    image.write_bytes(b"x")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '[engine]\nname = "vol3"\n[vol2]\nprofile = "Win7SP1x64"\n',
+        encoding="utf-8",
+    )
+
+    assert (
+        main(
+            [
+                str(image),
+                "--config",
+                str(config_path),
+                "--engine",
+                "vol2",
+                "--vol2-python",
+                " /usr/bin/python2.7 ",
+                "--vol2-path",
+                "/opt/volatility2",
+                "--vol2-profile",
+                " Win10x64 ",
+            ]
+        )
+        == 0
+    )
+    config = captured["config"]
+    assert config.engine == "vol2"
+    assert config.vol2_python == "/usr/bin/python2.7"
+    assert config.vol2_path == "/opt/volatility2"
+    assert config.vol2_profile == "Win10x64"
+    assert config.vol2_command == ""
+
+
 def test_cli_passes_run_only_download_override_to_the_app(tmp_path, monkeypatch):
     import vol3_tui.app as app_module
 

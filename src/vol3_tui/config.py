@@ -16,6 +16,9 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10
 
 
 DEFAULT_EXPORT_DIR = "~/vol3-tui-exports"
+ENGINE_VOL3 = "vol3"
+ENGINE_VOL2 = "vol2"
+VALID_ENGINES = (ENGINE_VOL3, ENGINE_VOL2)
 
 
 class ConfigError(Exception):
@@ -62,6 +65,11 @@ class AppConfig:
     last_image: str = ""
     show_logs: bool = True
     download_symbols: bool = False
+    engine: str = ENGINE_VOL3
+    vol2_command: str = ""
+    vol2_python: str = ""
+    vol2_path: str = ""
+    vol2_profile: str = ""
 
     def export_dir_path(self) -> Path:
         value = self.export_dir.strip() if self.export_dir else DEFAULT_EXPORT_DIR
@@ -80,6 +88,15 @@ class AppConfig:
             "network": {
                 "download_symbols": bool(self.download_symbols),
             },
+            "engine": {
+                "name": self.engine,
+            },
+            "vol2": {
+                "command": self.vol2_command,
+                "python": self.vol2_python,
+                "path": self.vol2_path,
+                "profile": self.vol2_profile,
+            },
         }
 
     @classmethod
@@ -87,12 +104,18 @@ class AppConfig:
         general = data.get("general", {})
         ui = data.get("ui", {})
         network = data.get("network", {})
+        engine_data = data.get("engine", {})
+        vol2 = data.get("vol2", {})
         if not isinstance(general, Mapping):
             raise ConfigError("配置中的 [general] 必须是一个表。")
         if not isinstance(ui, Mapping):
             raise ConfigError("配置中的 [ui] 必须是一个表。")
         if not isinstance(network, Mapping):
             raise ConfigError("配置中的 [network] 必须是一个表。")
+        if not isinstance(engine_data, Mapping):
+            raise ConfigError("配置中的 [engine] 必须是一个表。")
+        if not isinstance(vol2, Mapping):
+            raise ConfigError("配置中的 [vol2] 必须是一个表。")
 
         raw_dirs = general.get("symbol_dirs", [])
         if raw_dirs is None:
@@ -118,12 +141,30 @@ class AppConfig:
         if not isinstance(download_symbols, bool):
             raise ConfigError("[network].download_symbols 必须是布尔值。")
 
+        engine = engine_data.get("name", ENGINE_VOL3)
+        if not isinstance(engine, str) or engine not in VALID_ENGINES:
+            raise ConfigError(
+                f"[engine].name 必须是 {' 或 '.join(VALID_ENGINES)}。"
+            )
+
+        vol2_values: dict[str, str] = {}
+        for key in ("command", "python", "path", "profile"):
+            value = vol2.get(key, "")
+            if not isinstance(value, str):
+                raise ConfigError(f"[vol2].{key} 必须是字符串。")
+            vol2_values[key] = value.strip()
+
         return cls(
             symbol_dirs=normalize_symbol_dirs(raw_dirs),
             export_dir=export_dir.strip(),
             last_image=last_image,
             show_logs=show_logs,
             download_symbols=download_symbols,
+            engine=engine,
+            vol2_command=vol2_values["command"],
+            vol2_python=vol2_values["python"],
+            vol2_path=vol2_values["path"],
+            vol2_profile=vol2_values["profile"],
         )
 
 
@@ -169,6 +210,19 @@ def render_config(config: AppConfig) -> str:
         "[network]",
         "# 默认关闭。开启后仅允许 Volatility 自动下载其支持的符号（主要是 Windows PDB）。",
         f"download_symbols = {'true' if config.download_symbols else 'false'}",
+        "",
+        "[engine]",
+        "# \"vol3\" 使用 Volatility 3 API；\"vol2\" 使用外部 Volatility 2 CLI。",
+        f"name = {_toml_string(config.engine)}",
+        "",
+        "[vol2]",
+        "# command 指向可执行的 Volatility 2（如 volatility 或打包二进制）；",
+        "# 或同时设置 python（Python 2 解释器）和 path（vol.py 或源码目录）。",
+        f"command = {_toml_string(config.vol2_command)}",
+        f"python = {_toml_string(config.vol2_python)}",
+        f"path = {_toml_string(config.vol2_path)}",
+        "# 例如 Win7SP1x64；Linux 自定义 profile 使用生成后的名字。",
+        f"profile = {_toml_string(config.vol2_profile)}",
         "",
     ]
     return "\n".join(lines)

@@ -1,17 +1,19 @@
 # vol3-tui
 
-用 Textual 构建的 **Volatility 3 终端界面**：在 Linux 终端里离线分析内存镜像，直接调用 Volatility 3 的 Python API 和插件，不解析 CLI 输出，不重写插件逻辑。
+用 Textual 构建的**终端内存分析界面**：在 Linux 终端里离线分析内存镜像，默认直接调用 Volatility 3 的 Python API 和插件，不解析 CLI 输出，不重写插件逻辑；同时可在界面中切换到 Volatility 2 引擎。Linux x86_64 发行包内置官方 Volatility 2 standalone（自带 Python 2.7 运行时和依赖），开箱即可使用 Vol2 插件和 profile，也可外接自定义 Vol2。
 
 - 只读打开镜像，不需要 root
+- 左侧顶部切换 Volatility 3 / Volatility 2 引擎；Vol2 模式可输入 profile
+- Linux x86_64 包内置官方 Volatility 2 standalone 运行时（含 Python 2.7、pycryptodome、distorm3 等依赖），无需另装 Python 2
 - 插件发现、参数表单、后台执行、进度与取消
 - 结果表格支持列排序、全字段过滤/高亮、十六进制+ASCII、单元格复制、行详情、CSV/JSON 导出
 - 自动探测 OS 类型，提示/管理本地 ISF 符号表
-- 默认离线；可用 `--download-symbols` 显式允许联网下载 Volatility 支持的符号
+- 默认离线；可用 `--download-symbols` 显式允许联网下载 Volatility 3 支持的符号
 - 默认只使用本地符号目录，缺失时给出可操作提示
 
-当前版本 `0.2.1`，面向 Linux。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 开发与测试。
+当前版本 `0.4.0`，面向 Linux x86_64。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 和官方 Volatility 2.6.1 Linux standalone（运行 `--info` 报 `2.6`）开发与测试。内置 Vol2 是官方未修改的 GPLv2 可执行文件；详见[许可](#许可)。
 
-> 需要真实镜像验收 Windows/Linux 常用插件的用户，请提供镜像和对应符号表；本仓库没有附带真实内存镜像或完整的操作系统符号表。验证范围见[测试与验证](#测试与验证)。
+> 需要真实镜像验收 Windows/Linux 常用插件的用户，请提供镜像和对应符号表；本仓库没有附带真实内存镜像或完整的操作系统符号表。Vol2 自动化已覆盖内置真实运行时的 `--info`、插件加载和 `lsadump` 参数表单，但未完成真实 Windows 镜像上的 `lsadump` 结果验收。验证范围见[测试与验证](#测试与验证)。
 
 ## 安装
 
@@ -50,6 +52,13 @@ python3 -m venv .venv
 - Textual `>=8.0,<9`（实测 8.2.8）
 - Python 3.10 会额外安装 `tomli` 用于读取配置
 
+**Volatility 2 模式**：
+
+- Linux x86_64 源码包/安装包内置官方 Volatility 2.6.1 Linux standalone（位于包内 `vendor/volatility2/`）。它是自包含的 PyInstaller 运行时，包含 Python 2.7 与 `pycryptodome`、`distorm3` 等依赖；`--info` 无导入失败，`lsadump`、`hashdump`、`cachedump`、`apihooks` 等可加载。
+- 因此本发行包**不需要**在系统上另装 Python 2 或 Volatility 2。内置运行时仅支持 Linux x86_64。
+- 仍可外接自己的 Vol2：`--vol2-command` 指向打包可执行文件，或 `--vol2-python` + `--vol2-path` 指向 Python 2 环境和 `vol.py`/源码目录；外接环境中的可选依赖由你自行安装（例如 `pycryptodome`、`distorm3`）。
+- 内置二进制的许可证、源码出处、哈希和说明见包内 `vendor/volatility2/NOTICE.txt` 与 `LICENSE.txt`。Vol2 采用 GPLv2，与 vol3-tui 的 MIT 代码分开授权。
+
 终端需要 UTF-8 和能够显示中文的字体；界面标签为中文，插件名、列名和插件说明沿用 Volatility 原文。
 
 ## 快速开始
@@ -70,7 +79,49 @@ vol3-tui /path/to/windows.raw --download-symbols --symbol-dirs ~/vol3-symbols
 4. 点击结果表头排序，`Ctrl+F` 聚焦结果过滤框；输入文本即时过滤并高亮。用方向键或鼠标选择单元格，`F4` 复制完整字段。
 5. `F2` 导出；默认导出一个新的时间戳文件名，已有文件需要再次确认才会覆盖。
 
-镜像格式是通过文件签名给出提示，实际解析由 Volatility 3 的 layer stacker 完成，支持 raw/dd、LiME、AVML、ELF core、Windows crash dump 等 Volatility 能处理的格式。UI 还可能把 gzip/xz 头识别为压缩容器；这不代表 Volatility 一定能自动解开它。
+镜像格式是通过文件签名给出提示。Vol3 模式下实际解析由 Volatility 3 的 layer stacker 完成，支持 raw/dd、LiME、AVML、ELF core、Windows crash dump 等 Volatility 能处理的格式；Vol2 模式则由 Vol2 运行时根据其自身地址空间支持处理。UI 还可能把 gzip/xz 头识别为压缩容器；这不代表对应引擎一定能自动解开它。
+
+### 使用 Volatility 2 引擎
+
+Linux x86_64 发行包已内置官方 Volatility 2 standalone 运行时，最简单的用法不需要再提供 Vol2 路径：
+
+```bash
+vol3-tui /path/to/windows.raw \
+  --engine vol2 \
+  --vol2-profile Win7SP1x64
+```
+
+也可以启动后在左侧顶部切换引擎；把 `[engine] name = "vol2"` 和 `[vol2] profile = "Win7SP1x64"` 写入配置即可常驻。内置运行时的细节：
+
+- 来源是 Volatility 2.6.1 release 的 `volatility_2.6_lin64_standalone.zip`（官方未修改的可执行文件）。它是 PyInstaller onefile，自带 Python 2.7、`pycryptodome`、`distorm3` 等依赖。
+- 在当前环境实测：`--info` 无导入失败，版本行报 `Volatility Foundation Volatility Framework 2.6`，共 265 个插件、45 个 profiles；`lsadump`、`hashdump`、`cachedump`、`apihooks` 等均可加载。
+- 内置运行时仅支持 Linux x86_64，需要操作系统的 `glibc`；PyInstaller onefile 还会在运行时解包到系统临时目录（若 `/tmp` 是 `noexec` 可能需要改用自定义 Vol2）。
+- 源码包以及 `pip`/`pipx` 安装后的包内位于 `src/vol3_tui/vendor/volatility2/`（安装后为 `vol3_tui/vendor/volatility2/`）。出处、SHA-256 和许可证见同目录 `NOTICE.txt`、`LICENSE.txt`；Vol2 是 GPLv2，vol3-tui 自身是 MIT。
+- 自动选择顺序：显式 `--vol2-command` → 显式 `--vol2-python` + `--vol2-path` → 内置运行时 → `PATH` 中的 `volatility`。程序会检查路径可执行，并运行 `--info` 要求返回 Volatility 2.x。
+- 仍可外接自己的 Vol2；例如：
+
+```bash
+# 自己的打包 Vol2 可执行文件（覆盖内置运行时）
+vol3-tui /path/to/windows.raw \
+  --engine vol2 \
+  --vol2-command /opt/volatility2/volatility \
+  --vol2-profile Win7SP1x64
+
+# Python 2.7 + Volatility 2 源码；--vol2-path 可以是源码目录或 vol.py
+vol3-tui /path/to/windows.raw \
+  --engine vol2 \
+  --vol2-python /usr/bin/python2.7 \
+  --vol2-path /opt/volatility2 \
+  --vol2-profile Win7SP1x64
+```
+
+- 外接源码模式需要你自己的 Python 2.7 环境和尚未包含的插件依赖；缺少 `pycryptodome` 时 `lsadump`/`hashdump`/`cachedump` 等可能不会出现在列表里，日志会显示 `--info` 的导入失败信息。内置运行时已包含这些依赖。
+- 界面中的引擎切换会清空旧结果/详情并重新加载插件；运行任务或初始化期间不能切换。切换到 Vol2 后，左侧显示 Profile 输入框，可直接编辑，配置在退出时保存。
+- Vol2 插件列表来自 Vol2 命令的 `--info`，插件参数表单来自 `plugin -h`；执行时调用 `--filename=... --output=json --output-file=<临时文件> --profile=... <plugin> [插件选项]`。因此插件必须实现 Vol2 的 unified output/JSON 渲染；不支持 JSON 的插件会显示错误。
+- 参数表单只显示 Vol2 的插件级选项（例如 LSADump 的 `sys-offset`/`sec-offset`）。`--profile` 在侧栏输入；`--write` 永不传入，其他 Vol2 全局选项（如 `--dtb`、`--kdbg`、`--force`）当前不在 UI 中暴露。
+- Vol2 的 `Bytes` 列（例如 `lsadump`、`malfind`、`clipboard`、`dumpcerts`、`dumpfiles`、`apihooks`、`mbrparser` 的已知列）会自动渲染成十六进制 + ASCII；其他地址/十六进制字段按 JSON 中的数值显示。
+- Vol2 不使用 Vol3 的 ISF 符号目录、`F3` 符号管理或 `--download-symbols`；这些只属于 Volatility 3。Vol2 的内核匹配由 Profile 决定，缺少 profile 时多数插件会失败，`imageinfo` 等少数可在未设置时运行。
+- 内置运行时只作为外部子进程执行，不修改 Vol2 二进制或源码。如果希望把 Vol2 放在容器里，可以自行提供可执行包装脚本作为 `--vol2-command`，由包装脚本负责把镜像和 `--output-file` 临时目录映射进容器；项目不提供该包装器。
 
 ### 启用符号下载
 
@@ -99,7 +150,7 @@ vol3-tui /path/to/windows.raw
 | `F2` | 导出当前结果 |
 | `Ctrl+F` | 聚焦结果过滤框 |
 | `F1` | 帮助 |
-| `F3` | 管理额外符号目录 |
+| `F3` | 管理额外符号目录（仅 Volatility 3；Vol2 模式会提示不可用） |
 | `Ctrl+L` | 显示/隐藏日志面板（会记住） |
 | `Ctrl+Q` | 退出；运行中的任务会被终止 |
 | `Ctrl+C` | 任务运行时取消；空闲时复制当前选中单元格 |
@@ -110,19 +161,20 @@ vol3-tui /path/to/windows.raw
 
 ## 界面说明
 
-- **镜像信息**：路径、大小、识别格式、启发式 OS 结果、下载模式、符号候选数量、已发现插件数。OS 和符号数只是初始提示：OS 可由插件成功执行后确认，ISF 是否真正匹配由插件运行时决定；下载模式会明确显示“禁用（离线）”或“允许（仅 Windows PDB）”。
-- **快捷插件**：按识别到的 OS 列出常用入口，例如 `windows.pslist`、`windows.pstree`、`windows.netscan`、`windows.cmdline`、`linux.pslist`、`linux.bash`、`linux.sockstat`。OS 未知时列出全部快捷入口；任意插件的完整列表始终在“全部”标签中。
-- **全部插件**：按名称/描述搜索，按功能分类过滤，例如“Windows / 进程”“Linux / 网络”“Windows / 凭据与安全”。未加载的插件通常是缺少可选依赖，日志会说明。
-- **参数表单**：根据插件 requirement 自动生成；支持布尔开关、文本、整数、下拉选项、逗号分隔列表。必填项没有默认值时不能为空。复杂、嵌套、符号表/翻译层等内部 requirement 不显示，由 Volatility automagic 负责满足。
-- **结果**：单元格已转换为适合终端和 JSON 的形态，例如 Hex 显示为 `0x...`、bytes 显示为文本或十六进制、缺失值显示为 `N/A` 或 `-`。`HexBytes` 字段按每行 16 字节显示十六进制，并在右侧显示 ASCII（不可打印字节为 `.`）；例如 LSADump 的 Secret 会呈现为类似 Volatility 2 的十六进制+ASCII 形式。表格内长单元格最多显示 300 字符 / 6 行并带省略号，详情和 `F4` 复制使用完整值。表格一次最多渲染前 5000 行，但过滤、排序、详情和导出基于完整结果。
+- **镜像信息**：路径、大小、识别格式、当前引擎及其版本；Vol3 模式显示启发式 OS 结果、下载模式、符号候选数量和已发现插件数；Vol2 模式显示当前 Profile 和已发现插件数。OS 和符号数只是初始提示：Vol3 的 OS 可由插件成功执行后确认，ISF 是否真正匹配由插件运行时决定；下载模式会明确显示“禁用（离线）”或“允许（仅 Windows PDB）”。
+- **引擎与 Profile**：左侧顶部“引擎”下拉框可在 Volatility 3 / Volatility 2 之间切换；切换会清空旧结果并重新加载插件。Vol2 的 Profile 输入框只在该模式显示，接受任意 Vol2 profile 名（例如 `Win7SP1x64`），编辑时会更新镜像信息和快捷列表；配置在退出时保存。
+- **快捷插件**：按识别到的 OS（Vol2 模式下按 Profile 前缀，未知/未设置时按镜像启发式 OS 或回退全部）列出常用入口，例如 Vol3 的 `windows.pslist`、`windows.pstree`、`windows.netscan`、`linux.pslist`、`linux.bash`；或 Vol2 的 `pslist`、`pstree`、`netscan`、`lsadump`、`linux_pslist`。任意插件的完整列表始终在“全部”标签中。
+- **全部插件**：按名称/描述搜索，按功能分类过滤，例如“Windows / 进程”“Linux / 网络”“Windows / 凭据与安全”。未加载的插件通常是缺少可选依赖，日志会说明；Vol2 的插件列表来自 Vol2 `--info`。
+- **参数表单**：Vol3 根据插件 requirement 自动生成，支持布尔开关、文本、整数、下拉选项、逗号分隔列表；必填项没有默认值时不能为空。复杂、嵌套、符号表/翻译层等内部 requirement 不显示，由 Volatility automagic 负责满足。Vol2 模式从 `plugin -h` 的帮助文本生成插件级选项，支持文本和布尔开关；全局选项与 `--profile` 不在表单中。
+- **结果**：单元格已转换为适合终端和 JSON 的形态，例如 Hex 显示为 `0x...`、bytes 显示为文本或十六进制、缺失值显示为 `N/A` 或 `-`。`HexBytes` 字段按每行 16 字节显示十六进制，并在右侧显示 ASCII（不可打印字节为 `.`）；例如 LSADump 的 Secret 会呈现为类似 Volatility 2 的十六进制+ASCII 形式。Vol2 的 `Bytes` 列也按同样格式显示（已知列见上文）。表格内长单元格最多显示 300 字符 / 6 行并带省略号，详情和 `F4` 复制使用完整值。表格一次最多渲染前 5000 行，但过滤、排序、详情和导出基于完整结果。
 - **复制**：用方向键或鼠标选择结果表格中的单元格，按 `F4` 复制完整值；没有任务运行时 `Ctrl+C` 也可以复制。有任务运行时 `Ctrl+C` 仍用于取消任务。
-- **详情**：下方显示当前行的完整字段，Field 名和值均来自 plugin 的 TreeGrid。
-- **日志**：显示任务状态、插件日志、错误与符号表提示；过长内容可滚动。
-- **进度**：显示插件 progress callback 的百分比与描述。进度 callback 由 Volatility 插件决定频率。
+- **详情**：下方显示当前行的完整字段，Field 名和值均来自 plugin 的 TreeGrid（Vol2 来自 JSON 行列）。
+- **日志**：显示任务状态、插件日志、错误与符号表提示；过长内容可滚动。Vol2 子进程的 stderr 会逐行进入日志，终端控制字符在显示前被清理。
+- **进度**：显示插件 progress callback 的百分比与描述。进度 callback 由 Volatility 插件决定频率；Vol2 模式显示启动、JSON 解析等阶段进度。
 
-## 符号表（ISF）
+## 符号表（ISF，仅 Volatility 3）
 
-Volatility 3 需要匹配目标内核的 Intermediate Symbol Format 文件。`vol3-tui` 默认只检查本地目录并把这些目录配置给 Volatility；只有显式开启下载时，才会允许 Volatility 的联网符号流程。
+Volatility 3 需要匹配目标内核的 Intermediate Symbol Format 文件。`vol3-tui` 默认只检查本地目录并把这些目录配置给 Volatility；只有显式开启下载时，才会允许 Volatility 的联网符号流程。Volatility 2 使用自己的 profile 和符号机制，不读取这些 ISF 目录，也不使用本节的下载开关。
 
 默认符号搜索路径包括：
 
@@ -232,17 +284,34 @@ show_logs = true
 [network]
 # 默认 false。只在明确需要 Windows PDB 自动下载时设为 true。
 download_symbols = false
+
+[engine]
+# "vol3" 使用 Volatility 3 Python API；"vol2" 使用内置/配置的 Volatility 2 CLI。
+name = "vol3"
+
+[vol2]
+# 留空即使用包内置的 Linux x86_64 Vol2 运行时（推荐）。
+# 如要外接自定义 Vol2，二选一：设置 command，或同时设置 python + path。
+# 命令行 --vol2-command / --vol2-python / --vol2-path 会覆盖这里并在退出时保存。
+command = ""
+python = ""
+path = ""
+# 例如 Win7SP1x64；也可以启动后在界面左侧 Profile 输入框修改。
+profile = "Win7SP1x64"
 ```
 
 行为说明：
 
-- 保存符号目录、导出目录、上次镜像路径、日志面板可见性和 `download_symbols` 设置。
+- 保存符号目录、导出目录、上次镜像路径、日志面板可见性和 `download_symbols` 设置；也保存 `[engine].name` 以及 `[vol2]` 的 `command`、`python`、`path`、`profile`。
+- 默认引擎是 `vol3`。`--engine vol2` 或界面左侧引擎切换会改变当前引擎；界面切换会在退出时保存。命令行 `--vol2-*` 覆盖配置中的对应值。
+- 引擎切换会清空旧结果并重新加载插件；插件运行或引擎初始化期间禁止切换，避免把不同引擎的状态混在一起。
+- 选择顺序为 `--vol2-command` → `--vol2-python`+`--vol2-path` → 内置运行时 → `PATH` 的 `volatility`。`[vol2]` 相关字段留空时落到内置运行时；源码模式必须同时提供 Python 2 解释器和 `vol.py`/源码目录。
 - 默认导出目录是 `~/vol3-tui-exports`。
-- `[network].download_symbols` 默认为 `false`；设为 `true` 才会持久允许符号联网下载。
+- `[network].download_symbols` 默认为 `false`；设为 `true` 才会持久允许 Volatility 3 符号联网下载。它对 Vol2 不生效。
 - 命令行 `--download-symbols` / `--no-download-symbols` 只覆盖**本次运行**，不会改写配置中的值。
 - 开启下载不会改变 Linux/macOS 的符号要求；自动下载主要只支持 Windows PDB。
 - `--symbol-dirs` 可以重复指定，一次传入多个目录时用分号分隔；它会**替换**当前配置里的额外符号目录，并在退出时记住。这些目录排在 Volatility 内置目录之前。
-- `F3` 只编辑“额外目录”；Volatility 内置目录始终保留，不能在这里删除。
+- `F3` 只编辑 Vol3 的“额外目录”；Volatility 内置目录始终保留，不能在这里删除。Vol2 模式不扫描 ISF。
 - 使用界面导出后，配置的导出目录会更新为本次导出文件所在目录，供下次默认使用。
 - 未提供 `--symbol-dirs` 时保留已配置的符号目录。
 - `last_image` 记录上次打开的镜像；当前 CLI 仍要求显式传入镜像。
@@ -258,7 +327,8 @@ download_symbols = false
 {
   "format": "vol3-tui-table-v1",
   "metadata": {
-    "tool": "vol3-tui 0.2.1",
+    "tool": "vol3-tui 0.4.0",
+    "engine": "vol3",
     "plugin": "windows.pslist.PsList",
     "image": "/evidence/memory.raw",
     "exported_at": "2026-...",
@@ -279,20 +349,24 @@ download_symbols = false
 - 导出会保留当前排序。
 - 路径由你在对话框中确认；若目标文件已存在，需要**再次点击“导出”**才会覆盖，修改路径会取消覆盖确认。
 - 写文件采用同目录临时文件加原子替换；失败会记录错误，不会让应用退出。
+- JSON 元数据包含 `engine`（`vol3`/`vol2`）；Vol2 模式下还会包含当前 `profile`。Vol2 的 `plugin` 字段是命令名（如 `lsadump`）。
 
 **插件产生的文件**（例如启用 `dump` 这类参数时）不由 F2 导出，而是由插件在运行时写到配置的导出目录。文件名会自动去重；如果导出目录与镜像目录相同，日志会给出警告。默认配置不会将任何文件写入镜像目录。插件文件写完后会在日志里显示保存路径。
 
 ## 权限与安全
 
-- 镜像只用读方式打开；本工具不会写入镜像文件，也不会修改镜像所在目录，除非你明确通过配置把导出目录指向那里，或通过 F2 选择该目录中的路径。
+- 镜像只用读方式打开；本工具不会写入镜像文件，也不会修改镜像所在目录，除非你明确通过配置把导出目录指向那里，或通过 F2 选择该目录中的路径。Vol2 模式也不传 `--write`，但 Vol2 插件自身实现的文件写行为仍由对应 Vol2 运行时决定。
 - 不要求 root，不申请设备或内核权限。
-- 不构造 shell 命令。插件通过 Volatility 3 Python API 执行；后台子进程由 `subprocess` 以参数列表启动同一个 Python 解释器的 `-m vol3_tui.worker`，不经过 shell。
-- 符号表默认只从本地读取。执行进程设置 Volatility 的离线模式，并禁用了会回退到 Microsoft Symbol Server 的 `PDBUtility.download_pdb_isf` 入口。
-- 只有显式传入 `--download-symbols` 或把配置 `[network].download_symbols` 设为 `true`，才会恢复 Volatility 的 PDB 下载入口并清除离线标志。下载使用 Volatility 官方路径，可能访问 Microsoft Symbol Server；目前仅 Windows PDB 自动下载有效。
+- 不构造 shell 命令。Vol3 插件通过 Volatility 3 Python API 执行；后台子进程由 `subprocess` 以参数列表启动同一个 Python 解释器的 `-m vol3_tui.worker`，不经过 shell。Vol2 模式则在 worker 内以参数列表直接启动内置或配置的 Vol2 命令，同样不经过 shell。
+- 内置 Vol2 是官方未修改、GPLv2 许可的 standalone 可执行文件，始终在独立子进程中运行；Python 3 的 TUI/worker 不导入 Vol2 模块。
+- Vol2 命令的输入只来自配置的路径、文件名、临时 JSON 输出路径、`profile` 和从插件 `-h` 解析出的插件级选项。`--write`、`--output`、`--output-file`、`--profile` 等全局选项由程序控制，表单值不能覆盖；插件名和选项名在构造参数前还会做格式校验。
+- Vol3 符号表默认只从本地读取。执行进程设置 Volatility 的离线模式，并禁用了会回退到 Microsoft Symbol Server 的 `PDBUtility.download_pdb_isf` 入口。Vol2 模式不启用本工具的符号扫描/下载，也不向 Vol2 传递相关选项；内置或外接 Vol2 及其插件自身的联网行为由该 Vol2 运行时决定。
+- 只有显式传入 `--download-symbols` 或把配置 `[network].download_symbols` 设为 `true`，才会恢复 Vol3 的 PDB 下载入口并清除离线标志。下载使用 Volatility 官方路径，可能访问 Microsoft Symbol Server；目前仅 Windows PDB 自动下载有效。
 - 启动时不会因为开启下载就主动联网；只有运行插件且 Volatility 需要且本地缺失符号时才可能下载。`--download-symbols` 不持久化，配置中的开启状态会持久化。
 - 没有统一的“下载全部符号”按钮；Linux/macOS 的 ISF 仍需本地生成。切换下载模式不会修改镜像或导出目录。
-- 过滤、日志和详情显示前会清理终端控制字符，避免镜像中的恶意字符串直接驱动终端。
-- 子进程在独立会话中运行；取消会终止整个子进程组。Linux 上下文中还会设置父进程死亡信号，避免 TUI 异常退出后留下长时间运行的插件子进程。
+- 过滤、日志和详情显示前会清理终端控制字符，避免镜像中的恶意字符串直接驱动终端；Vol2 的 stderr 同样在进入日志前清理。
+- 子进程在独立会话中运行；取消会终止整个子进程组。Linux 上下文中还会设置父进程死亡信号，避免 TUI 异常退出后留下长时间运行的插件子进程；Vol2 子进程位于 worker 进程组内，取消或 worker 退出时也会收到终止信号。
+- Vol2 的 JSON 结果和 stdout/stderr 临时文件写在系统临时目录，任务结束或取消后清理；Vol2 插件主动写到 cwd（导出目录）的产物不会自动删除。
 
 ## 测试与验证
 
@@ -314,6 +388,11 @@ python3 -m venv .venv
 - Textual 启动、插件表单、结果过滤/排序、详情、HexBytes 十六进制+ASCII 行、可变行高、单元格选择、F4/Ctrl+C 复制、F2 UI 导出、F6 UI 取消
 - 结果表格中的字面 `[`、`]` 不被当作 Rich markup 解析；复制始终保留完整字段
 - CLI 帮助/错误退出、`--symbol-dirs` 在镜像参数之前或之后的位置解析
+- Vol2 配置段、CLI `--engine`/`--vol2-*` 覆盖、引擎与 Profile 配置往返及非法值校验
+- Vol2 `--info`/插件 `-h` 文本解析，快捷插件分类，全局选项过滤，命令行构造与注入校验
+- Vol2 worker 通过 fake CLI 验证 JSON 结果解析、Bytes→hex+ASCII、错误事件和取消
+- 内置真实 Vol2 standalone 的自动选择优先级、`--info` 解析、`lsadump`/`hashdump`/`cachedump` 加载以及 `lsadump` 参数选项解析
+- Textual 界面从 Vol3 切换到 Vol2、编辑 Profile、异步读取 Vol2 参数、运行插件、导出含 engine/profile 的 JSON、再切回 Vol3；确认 Vol2 不会触发 Vol3 的 OS 确认/符号逻辑
 - 插件产生文件的导出目录隔离、不覆盖已有文件、离线 PDB 下载入口禁用
 - `--download-symbols` / `--no-download-symbols` 与配置优先级；允许下载时恢复原始 PDB 下载入口
 - 下载状态下的缺失提示会区分 Windows PDB 自动下载与 Linux/macOS 本地 ISF 要求
@@ -327,30 +406,59 @@ python3 -m venv .venv
 - 在真实 tmux 会话中用 `pipx install` 安装后的 `vol3-tui` 入口启动、选择插件并退出
 - 在真实 tmux 会话中以 `--download-symbols` 启动，确认启动通知、镜像信息中的下载模式和日志都显示允许；退出后配置仍为 `download_symbols = false`（该命令行开关不持久化）
 - 分别以允许/禁止下载的 `PluginJob` 运行 `frameworkinfo.FrameworkInfo`，确认开关被传入子进程并进入对应的 Volatility 网络模式
+- 官方 Volatility 2.6.1 Linux standalone 在包内直接运行：`--info` 无导入失败，解析出 265 个插件、45 个 profile，`lsadump`/`hashdump`/`cachedump`/`apihooks` 可加载；`lsadump` 参数表单解析出 `sys-offset`/`sec-offset`
+- 用 Docker 内 Python 2.7 的 Volatility 2.6.1 源码确认 `--info` 与 `plugin -h` 输出结构，并用解析器处理真实输出样本
+- 用 `tests/vol2_fake.py` 作为受控 Vol2 CLI，端到端验证工作进程协议、错误与取消、界面引擎切换、Profile 编辑、参数表单和结果导出
+- 从 0.4.0 包在干净 Python 3 venv 中重装后，不配置任何 Vol2 路径即自动使用内置运行时；在安装版中打开真实 `lsadump` 参数表单，解析出 `sys-offset`、`sec-offset`
+- 真实 tmux 会话中启动安装版的 Vol2 引擎，确认显示 265 个 Vol2 插件、标题/状态区和日志标出 `Volatility 2 2.6` 与内置运行时，并打开参数表单
 - `vol3-tui --help`、干净虚拟环境安装后的控制台入口检查
 
-**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。也没有在真实 Windows 内核镜像上触发 Microsoft PDB 的下载与转换，也没有在真实 Windows 镜像上运行 LSADump；已验证的是显式开关传递、离线/允许模式切换、允许时恢复 Volatility 原始 PDB 下载入口、LSADump 插件加载，以及用合成 HexBytes 数据验证十六进制+ASCII 渲染和复制。实际 `lsadump` 的凭据语义仍取决于真实镜像、符号表和 `pycryptodome`。
+**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。也没有在真实 Windows 内核镜像上触发 Microsoft PDB 的下载与转换，也没有在真实 Windows 镜像上运行 LSADump；已验证的是显式开关传递、离线/允许模式切换、允许时恢复 Volatility 原始 PDB 下载入口、LSADump 插件加载，以及用合成 HexBytes 数据验证十六进制+ASCII 渲染和复制。实际 `lsadump` 的凭据语义仍取决于真实镜像、符号表和 `pycryptodome`。**Volatility 2 模式也没有在真实内存镜像上完成成功插件验收**：内置真实 Vol2 运行时已验证 `--info`、插件加载、`lsadump` 参数解析和界面链路；实际 `lsadump` 等插件在真实 Windows 镜像上的结果仍取决于镜像、profile 和 Vol2 版本，尚未验收。
 
 ## 已知限制与未实现功能
 
 MVP 范围与原因：
 
-- **真实镜像验收缺失**：需要用户提供镜像和符号表；仓库不附带真实内存镜像。当前自动化测试不依赖真实镜像。
-- **OS 自动识别是启发式**：Volatility 3 没有全局 OS 探测 API；本工具读取镜像前缀匹配内核字符串。压缩镜像、签名不在前缀内或混合内容可能返回未知。插件成功执行后会用插件所属 OS 确认；识别结果不应作为鉴定结论。
-- **自动下载需显式开启，且只支持 Windows PDB**：默认离线。可用 `--download-symbols`（仅本次）或配置 `[network].download_symbols = true`（持久）开启；没有界面按钮或下载向导弹窗，这是刻意的显式触发设计。Linux/macOS 的 ISF 仍需与 banner 匹配的本地文件，不能由当前自动流程获得。
+- **真实镜像验收缺失**：需要用户提供镜像和符号表；仓库不附带真实内存镜像。当前自动化测试不依赖真实镜像；Vol2 内置运行时的目录与选项解析已验收，但未做真实 Windows 镜像上的 `lsadump` 结果验收。
+- **内置 Vol2 运行时仅支持 Linux x86_64**：发行包附带官方 Volatility 2.6.1 standalone（PyInstaller onefile，自带 Python 2.7 和依赖）；其他平台/架构需外接自己的 Vol2。它会在运行时解包到临时目录，需要可执行的 `/tmp` 或通过 `TMPDIR` 指向可执行目录；`--info` 报版本 2.6，属于较旧的官方 standalone，若需要更新的 Vol2 源码或额外插件请外接。项目不修改 Vol2。
+- **Vol2 仅支持 JSON unified output 插件**：内置/外部 Vol2 都用 `--output=json` 写临时文件后解析；没有实现 unified output 的插件会失败并显示提示。旧式 text 渲染插件无法在结果表中显示。
+- **Vol2 参数范围有限**：只从 `plugin -h` 解析插件级选项并生成文本/布尔表单；`--dtb`、`--kdbg`、`--force` 等全局选项未暴露。Profile 为自由输入，程序不校验其存在于内置列表，快捷列表按 Profile 前缀/镜像探测启发式分类。
+- **Vol2 的 JSON 丢失包装类型**：`Address`/`Hex` 在 JSON 中成为普通整数，界面不会逐个恢复其十六进制展示；仅对已知插件的 `Bytes` 列执行 hex+ASCII 格式化。`printkey` 的 `ValData` 可能是文本也可能是 Bytes，未做自动转换以避免误判。
+- **OS 自动识别是启发式（Vol3）**：Volatility 3 没有全局 OS 探测 API；本工具读取镜像前缀匹配内核字符串。压缩镜像、签名不在前缀内或混合内容可能返回未知。Vol3 插件成功执行后会用插件所属 OS 确认；Vol2 不使用该结果确认 OS，识别结果不应作为鉴定结论。
+- **自动下载需显式开启，且只支持 Vol3 的 Windows PDB**：默认离线。可用 `--download-symbols`（仅本次）或配置 `[network].download_symbols = true`（持久）开启；没有界面按钮或下载向导弹窗，这是刻意的显式触发设计。Linux/macOS 的 ISF 仍需与 banner 匹配的本地文件，不能由当前自动流程获得。Vol2 不参与该流程。
 - **下载行为与目标目录由 Volatility 控制**：不会显示单独的下载进度/取消条；网络错误会出现在插件日志。建议用 `--symbol-dirs` 指定可写目录，否则可能写入 Volatility 找到的第一个可写符号目录。
 - **表格可视行数上限 5000**：MVP 为稳定性和响应速度保留该上限。过滤、排序、详情和导出仍处理完整结果；分页/虚拟滚动留待后续。
 - **参数表单仅覆盖顶层简单 requirement**：复杂/嵌套 requirement、SymbolTableRequirement、TranslationLayerRequirement 等由 automagic 管理，不生成表单。不是所有 Volatility CLI 选项都有 UI。
 - **符号状态是候选计数**：不解析 ISF 验证 banner/PDB GUID 是否匹配，也不展开 ZIP 内 ISF。实际匹配由 Volatility 运行时决定，这也是缺少匹配符号时仍看到“候选 ISF”的原因。
 - **没有多镜像会话/多标签、运行历史、结果缓存、参数预设、命令面板、主题切换、Renderer 插件模式**：均为需求中列出的 MVP 后增强项，本次不做。
 - **没有分页与虚拟滚动**：与 5000 行限制配套，属于后续增强。
-- **仅 Linux**：进程会话、信号和父进程死亡信号逻辑面向 Linux；非 Linux 平台不承诺可用。
+- **仅 Linux（内置 Vol2 仅 x86_64）**：进程会话、信号和父进程死亡信号逻辑面向 Linux；内置 Vol2 还只支持 Linux x86_64，其他平台需外接自己的 Vol2。
 - **文件产物较大时占用导出目录空间**：dump 类插件由 Volatility 直接写文件；取消时可能遗留隐藏的 `.vol3-tui-*.part` 临时文件，需要手动清理。当前不提供产物索引或大小提示。
 - **结果整体放在内存中**：大插件（如 filescan）可能产生大量行，受内存限制。MVP 不做流式表格。
 - **CSV/JSON 序列化和写盘在 UI 线程同步完成**：非常大的结果在导出时可能短暂冻结界面；插件执行本身在子进程中。导出进度/取消留待后续。
 - **终端需支持中文字体**：界面标签为中文；如果终端字体不包含 CJK 字形会出现方框或错位。
 
 ## FAQ
+
+### 如何设置并使用 Volatility 2？
+
+Linux x86_64 发行包已内置官方 Volatility 2 standalone（包含 Python 2.7 和依赖），无需额外安装：
+
+```bash
+vol3-tui /path/to/memory.raw --engine vol2 --vol2-profile Win7SP1x64
+```
+
+或者在启动后从左侧“引擎”下拉框切换到 Volatility 2，再在 Profile 输入框填 profile。内置运行时自带 `pycryptodome`、`distorm3`，`lsadump`/`hashdump`/`cachedump`/`apihooks` 等可直接使用。
+
+如果要外接自己的 Vol2（例如需要在非 x86_64 平台运行，或使用更新的源码）：
+
+- 可执行文件：`--vol2-command /opt/volatility2/volatility`
+- 源码：`--vol2-python /usr/bin/python2.7 --vol2-path /opt/volatility2`（`path` 也可指向 `vol.py`）
+- 配置文件：`[engine] name = "vol2"`，并在 `[vol2]` 填写 `command` 或 `python`+`path`
+
+如果提示未找到 Vol2，先确认内置文件 `vol3_tui/vendor/volatility2/volatility_2.6_lin64_standalone` 存在且可执行，以及当前平台是 Linux x86_64；否则配置外接 Vol2 或把可执行的 `volatility` 放入 `PATH`。内置运行时是 PyInstaller onefile，若系统 `/tmp` 禁止执行，可把 `TMPDIR` 指向可执行目录或改用外接 Vol2。外接 Python 2 环境缺少 `pycryptodome` 时，`lsadump` 等插件不会出现在列表，日志会显示 `--info` 的导入警告。
+
+运行插件报“不支持 unified output/JSON”时，表示该 Vol2 插件没有实现 JSON 渲染器，当前表格模式无法显示；请改用 Vol2 原生 CLI 或其他插件。若报缺少 profile，在左侧 Profile 输入框填写后再运行；`imageinfo` 等少数插件可在 profile 为空时运行。
 
 ### 如何启用符号下载？
 
@@ -422,12 +530,15 @@ vol3_tui/
 ├── app.py                 Textual App、快捷键、会话状态与布局
 ├── cli.py                 vol3-tui 命令入口
 ├── config.py              TOML 配置、原子写入
-├── volatility_service.py  插件发现、requirement/参数、执行、TableData
+├── volatility_service.py  Vol3 插件发现、requirement/参数、执行、TableData
+├── vol2_service.py        Vol2 CLI 解析、参数帮助、JSON 执行、Bytes 格式化、内置运行时查找
 ├── plugin_catalog.py      分类、快捷插件、过滤
 ├── symbol_manager.py      镜像只读探测、ISF 搜索与缺失提示
 ├── workers.py             子进程任务、协议、取消、错误封装
 ├── worker.py              子进程协议入口
 ├── exporters.py           CSV/JSON 原子导出
+├── vendor/
+│   └── volatility2/       官方 Vol2 Linux standalone、GPLv2 许可与对应源码包
 └── widgets/
     ├── results_table.py   结果表格过滤/排序/详情消息
     ├── parameter_form.py  动态参数表单
@@ -444,13 +555,16 @@ vol3_tui/
 
 - 插件通过 `contexts.Context`、`automagic.available/choose_automagic`、`framework_plugins.construct_plugin` 和插件 `run()` 执行；参数写入 `plugins.<PluginClass>.<name>`。
 - 用户态插件参数只从顶层简单 `Requirement` 生成；配置名使用 Volatility 的 `path_join`。
+- Vol2 模式在 worker 子进程内调用内置或外接 CLI：优先查找显式配置，然后查找包内 `vendor/volatility2/`（Linux x86_64），最后查 `PATH` 的 `volatility`；`--info` 生成插件/Profile 目录，`plugin -h` 解析 Option 区块生成表单项，执行时用 `--output=json --output-file=<临时文件>` 解析为相同的 `TableData`。已知全局选项（如 `--write`、`--output-file`、`--profile`）不会由表单传入，命令通过参数数组启动。
 - 结果统一转换为 `TableData(columns, rows)`；值在服务层转成 JSON 安全标量，UI 负责显示格式。
 - 插件运行在独立子进程中。父进程使用 JSON Lines 协议接收 `progress` / `log` / `result` / `error` 事件；取消通过进程组信号完成，不使用协作式“下次回调才退出”的限制。每次任务的显式下载开关随 payload 传给子进程，仅在子进程内按该任务设置离线或允许下载。
+- 每个任务携带 `engine`（`vol3`/`vol2`）、Vol2 命令前缀和 profile；worker 按引擎分流。切换到 Vol2 时清空旧结果并重新发现插件，异步参数读取和符号扫描用代次标记丢弃过期结果。
 - 未使用 shell 拼接；镜像和输出都通过 Python 文件 API 传递路径。
 
 ## 路线图
 
-- 真实样本 CI：Windows/Linux/macOS 镜像 + 匹配 ISF，覆盖成功插件验收
+- 真实样本 CI：Windows/Linux/macOS 镜像 + 匹配 ISF，覆盖成功插件验收；Volatility 2 真实 Windows 镜像上的 `lsadump` 等结果验收
+- Vol2 全局选项表单（dtb/kdbg/force 等）、从 `--info` Profile 列表选择/校验 profile，以及更多 Bytes/地址列展示
 - 虚拟滚动/分页、流式结果和导出进度
 - 基于 Volatility SQLite 符号缓存做 banner/PDB 精确匹配提示
 - 下载模式的会话内切换（带二次确认）、下载进度/取消与更明确的错误分类
@@ -460,4 +574,12 @@ vol3_tui/
 
 ## 许可
 
-MIT。见 [`LICENSE`](LICENSE)。
+本项目代码采用 MIT 许可。见 [`LICENSE`](LICENSE)。
+
+发行包同时包含官方 **Volatility 2.6.1 Linux standalone 二进制**（自带 Python 2.7 及依赖），该二进制采用 **GNU GPLv2** 许可。Volatility 2 源码、许可证与出处说明一并放在包内 `src/vol3_tui/vendor/volatility2/`（安装后为 `vol3_tui/vendor/volatility2/`）：
+
+- `volatility_2.6_lin64_standalone`：官方未修改的 Linux x86_64 可执行文件
+- `volatility-2.6.zip`：同一 2.6.1 发布页提供的对应源码压缩包
+- `LICENSE.txt`、`AUTHORS.txt`、`CREDITS.txt`、`LEGAL.txt`、`README.txt`、`NOTICE.txt`、`hashes.txt`
+
+MIT 许可与 GPLv2 分别适用于 vol3-tui 自身代码和内置的 Volatility 2 组件；再分发包含该二进制的包时，请遵守 GPLv2 的相应义务。也可以不随包分发该目录并让用户外接自己的 Vol2。

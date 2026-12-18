@@ -29,7 +29,14 @@ from textual.widgets import (
 )
 
 from . import __version__
-from .config import AppConfig, ConfigError, normalize_symbol_dirs, save_config
+from .config import (
+    ENGINE_VOL2,
+    ENGINE_VOL3,
+    AppConfig,
+    ConfigError,
+    normalize_symbol_dirs,
+    save_config,
+)
 from .exporters import ExportError, export_table
 from .plugin_catalog import (
     PluginInfo,
@@ -44,7 +51,14 @@ from .symbol_manager import (
     SymbolStatus,
     detect_os,
 )
+from .vol2_service import (
+    Volatility2Error,
+    Volatility2Service,
+    build_plugin_infos,
+    quick_plugins_for_vol2,
+)
 from .volatility_service import (
+    ParameterSpec,
     PluginFailure,
     TableData,
     VolatilityService,
@@ -83,9 +97,35 @@ class Vol3TuiApp(App[None]):
     }
     #image-info {
         height: auto;
-        max-height: 12;
+        max-height: 14;
         border: round $primary 25%;
         padding: 0 1;
+    }
+    #engine-bar {
+        height: 3;
+        align-vertical: middle;
+    }
+    #engine-label {
+        width: auto;
+        padding: 0 1 0 0;
+        content-align: left middle;
+        color: $text-muted;
+    }
+    #engine-select {
+        width: 1fr;
+    }
+    #vol2-bar {
+        height: 3;
+        align-vertical: middle;
+    }
+    #vol2-profile-label {
+        width: auto;
+        padding: 0 1 0 0;
+        content-align: left middle;
+        color: $text-muted;
+    }
+    #vol2-profile {
+        width: 1fr;
     }
     #plugin-tabs {
         height: 1fr;
@@ -322,6 +362,17 @@ class Vol3TuiApp(App[None]):
 
         self.service = VolatilityService()
         self.symbol_manager = SymbolManager(self.config.symbol_dirs)
+        self.engine = (
+            self.config.engine
+            if self.config.engine in (ENGINE_VOL3, ENGINE_VOL2)
+            else ENGINE_VOL3
+        )
+        self.vol2_service: Volatility2Service | None = None
+        self._vol2_version = ""
+        self._vol2_profiles: list[str] = []
+        self._bootstrap_in_progress = False
+        self._form_request = 0
+        self._symbol_generation = 0
         self.detection = OsDetection()
         self.symbol_status: SymbolStatus | None = None
         self.image_size = 0
@@ -344,6 +395,21 @@ class Vol3TuiApp(App[None]):
         yield Header(show_clock=True)
         with Horizontal(id="body"):
             with Vertical(id="sidebar"):
+                with Horizontal(id="engine-bar"):
+                    yield Static("引擎", id="engine-label")
+                    yield Select(
+                        [("Volatility 3", ENGINE_VOL3), ("Volatility 2", ENGINE_VOL2)],
+                        allow_blank=False,
+                        value=self.engine,
+                        id="engine-select",
+                    )
+                with Horizontal(id="vol2-bar"):
+                    yield Static("Profile", id="vol2-profile-label")
+                    yield Input(
+                        value=self.config.vol2_profile,
+                        placeholder="如 Win7SP1x64",
+                        id="vol2-profile",
+                    )
                 yield ImageInfoPanel(id="image-info")
                 with TabbedContent(initial="tab-quick", id="plugin-tabs"):
                     with TabPane("快捷", id="tab-quick"):
@@ -400,27 +466,35 @@ class Vol3TuiApp(App[None]):
 
     def on_mount(self) -> None:
         self.title = "Vol3 TUI"
-        self.sub_title = self.image_path.name
+        self._update_title()
         self.query_one("#log-panel", LogPanel).display = self.config.show_logs
-        self.query_one("#image-info", ImageInfoPanel).show_loading(self.image_path)
+        self._apply_engine_widgets()
+        self.query_one("#image-info", ImageInfoPanel).show_loading(
+            self.image_path, engine_label=self._engine_label()
+        )
         self._log("info", f"vol3-tui {__version__} 启动")
+        self._log("info", f"引擎: {self._engine_label()}")
         self._log("info", f"镜像: {self.image_path}")
-        if self.download_symbols:
-            self._log(
-                "warning",
-                "符号下载: 已显式允许（仅主要支持 Windows PDB；Linux/macOS ISF 仍需本地匹配文件）",
-            )
-            self._notify(
-                "已显式允许符号联网下载；自动下载目前主要支持 Windows PDB。",
-                title="符号下载已开启",
-                severity="warning",
-            )
-        else:
-            self._log("info", "符号下载: 已禁用（离线模式）")
+        if self.engine == ENGINE_VOL3:
+            if self.download_symbols:
+                self._log(
+                    "warning",
+                    "符号下载: 已显式允许（仅主要支持 Windows PDB；Linux/macOS ISF 仍需本地匹配文件）",
+                )
+                self._notify(
+                    "已显式允许符号联网下载；自动下载目前主要支持 Windows PDB。",
+                    title="符号下载已开启",
+                    severity="warning",
+                )
+            else:
+                self._log("info", "符号下载: 已禁用（离线模式）")
+        elif self.download_symbols:
+            self._log("info", "符号下载开关仅用于 Volatility 3；当前为 Volatility 2 引擎")
         for warning in self.startup_warnings:
             self._log("warning", warning)
+        self._bootstrap_in_progress = True
         self._update_controls()
-        self._bootstrap()
+        self._bootstrap(self.engine)
 
     def on_unmount(self) -> None:
         if self.current_job is not None:
@@ -443,6 +517,46 @@ class Vol3TuiApp(App[None]):
     def _modal_open(self) -> bool:
         return isinstance(self.screen, ModalScreen)
 
+    def _engine_label(self) -> str:
+        if self.engine == ENGINE_VOL2:
+            suffix = f" {self._vol2_version}" if self._vol2_version else ""
+            return f"Volatility 2{suffix}"
+        return "Volatility 3"
+
+    def _current_vol2_profile(self) -> str:
+        try:
+            value = self.query_one("#vol2-profile", Input).value
+        except Exception:
+            value = self.config.vol2_profile
+        return value.strip()
+
+    def _vol2_profile_os(self) -> str:
+        profile = self._current_vol2_profile().lower()
+        if profile.startswith("win"):
+            return "windows"
+        if profile.startswith("linux"):
+            return "linux"
+        if profile.startswith("mac"):
+            return "mac"
+        if self.detection.os in ("windows", "linux", "mac"):
+            return self.detection.os
+        return "unknown"
+
+    def _update_title(self) -> None:
+        self.sub_title = f"{self._engine_label()} · {self.image_path.name}"
+
+    def _apply_engine_widgets(self) -> None:
+        self._update_title()
+        try:
+            self.query_one("#vol2-bar", Horizontal).display = (
+                self.engine == ENGINE_VOL2
+            )
+            engine_select = self.query_one("#engine-select", Select)
+            if engine_select.value != self.engine:
+                engine_select.value = self.engine
+        except Exception:
+            pass
+
     def _save_config(self, *, silent: bool = False) -> None:
         try:
             save_config(self.config_path, self.config)
@@ -462,15 +576,30 @@ class Vol3TuiApp(App[None]):
         return description or plugin.category
 
     def _refresh_image_info(self) -> None:
-        if self.symbol_status is None:
-            return
         try:
-            self.query_one("#image-info", ImageInfoPanel).show_info(
+            panel = self.query_one("#image-info", ImageInfoPanel)
+            if self.engine == ENGINE_VOL2:
+                if not self._bootstrap_ready:
+                    return
+                panel.show_info(
+                    image_path=self.image_path,
+                    size=self.image_size,
+                    detection=self.detection,
+                    plugin_count=len(self.plugins),
+                    engine=ENGINE_VOL2,
+                    engine_version=self._vol2_version,
+                    profile=self._current_vol2_profile(),
+                )
+                return
+            if self.symbol_status is None:
+                return
+            panel.show_info(
                 image_path=self.image_path,
                 size=self.image_size,
                 detection=self.detection,
                 status=self.symbol_status,
                 plugin_count=len(self.plugins),
+                engine=ENGINE_VOL3,
                 download_symbols=self.download_symbols,
             )
         except Exception:
@@ -509,16 +638,88 @@ class Vol3TuiApp(App[None]):
         all_filter = self.query_one("#plugin-filter", Input)
         all_filter.disabled = not self._bootstrap_ready
         self.query_one("#category-filter", Select).disabled = not self._bootstrap_ready
+        engine_select = self.query_one("#engine-select", Select)
+        engine_select.disabled = self._bootstrap_in_progress or self.job_running
+        profile_input = self.query_one("#vol2-profile", Input)
+        profile_input.disabled = (
+            self.engine != ENGINE_VOL2
+            or self._bootstrap_in_progress
+            or self.job_running
+        )
+
+    def _switch_engine(self, engine: str) -> None:
+        if engine not in (ENGINE_VOL3, ENGINE_VOL2) or engine == self.engine:
+            return
+        self.engine = engine
+        self.config.engine = engine
+        self._form_request += 1
+        self._symbol_generation += 1
+        self.vol2_service = None
+        self._vol2_version = ""
+        self._vol2_profiles = []
+        self.symbol_status = None
+        self._bootstrap_ready = False
+        self._bootstrap_in_progress = True
+        self.current_plugin = None
+        self.current_table = None
+        self._plugins_by_key = {}
+        self.plugins = []
+        self._quick_map = []
+        self._all_map = []
+        self._category = "all"
+        self._load_error = None
+
+        self.query_one("#results-panel", ResultsPanel).clear()
+        self.query_one("#details-panel", DetailsPanel).clear_row()
+        self.query_one("#quick-list", OptionList).clear_options()
+        self.query_one("#all-list", OptionList).clear_options()
+        plugin_filter = self.query_one("#plugin-filter", Input)
+        plugin_filter.value = ""
+        plugin_filter.disabled = True
+        category = self.query_one("#category-filter", Select)
+        category.set_options([("全部分类", "all")])
+        category.value = "all"
+        category.disabled = True
+        self._update_current_plugin_label()
+        self.query_one("#progress-panel", ProgressPanel).set_message(
+            f"正在加载 {self._engine_label()}…"
+        )
+        self._apply_engine_widgets()
+        self.query_one("#image-info", ImageInfoPanel).show_loading(
+            self.image_path, engine_label=self._engine_label()
+        )
+        self._update_controls()
+        self._log("info", f"切换引擎: {self._engine_label()}")
+        self._bootstrap(engine)
 
     # --------------------------------------------------------------- bootstrap
     @work(exclusive=True, group="bootstrap", name="load-plugins")
-    async def _bootstrap(self) -> None:
+    async def _bootstrap(self, engine: str | None = None) -> None:
+        engine = engine or self.engine
+        if engine == ENGINE_VOL2:
+            self._log(
+                "info",
+                "正在加载 Volatility 2 插件并检查镜像（可能需要几秒）…",
+            )
+            try:
+                data = await asyncio.to_thread(self._load_vol2_bootstrap_data)
+            except Exception as exc:
+                if engine == self.engine:
+                    self._bootstrap_failed(exc)
+                return
+            if engine != self.engine:
+                return
+            self._bootstrap_vol2_ui(*data)
+            return
         self._silence_parent_volatility_logging()
         self._log("info", "正在加载 Volatility 3 插件并检查镜像（可能需要几秒）…")
         try:
             data = await asyncio.to_thread(self._load_bootstrap_data)
         except Exception as exc:
-            self._bootstrap_failed(exc)
+            if engine == self.engine:
+                self._bootstrap_failed(exc)
+            return
+        if engine != self.engine:
             return
         self._bootstrap_ui(*data)
 
@@ -557,6 +758,108 @@ class Vol3TuiApp(App[None]):
             plugin_error = f"{type(exc).__name__}: {exc}"
         return plugins, failures, detection, status, size, plugin_error
 
+    def _load_vol2_bootstrap_data(
+        self,
+    ) -> tuple[
+        Volatility2Service,
+        list[PluginInfo],
+        list[str],
+        OsDetection,
+        int,
+        str,
+        list[str],
+    ]:
+        service = Volatility2Service(
+            command=self.config.vol2_command,
+            python=self.config.vol2_python,
+            path=self.config.vol2_path,
+            profile=self.config.vol2_profile,
+        )
+        size = self.image_path.stat().st_size
+        detection = detect_os(self.image_path)
+        catalog = service.load_catalog()
+        plugins = build_plugin_infos(
+            {plugin.name: plugin.description for plugin in catalog.plugins}
+        )
+        return (
+            service,
+            plugins,
+            list(catalog.failures),
+            detection,
+            size,
+            catalog.version,
+            list(catalog.profiles),
+        )
+
+    def _bootstrap_vol2_ui(
+        self,
+        service: Volatility2Service,
+        plugins: list[PluginInfo],
+        failures: list[str],
+        detection: OsDetection,
+        size: int,
+        version: str,
+        profiles: list[str],
+    ) -> None:
+        self.vol2_service = service
+        self._vol2_version = version
+        self._vol2_profiles = profiles
+        self.plugins = plugins
+        self._plugins_by_key = {plugin.key: plugin for plugin in plugins}
+        self.detection = detection
+        self.symbol_status = None
+        self.image_size = size
+        self._load_error = None
+        self._bootstrap_ready = True
+        self._bootstrap_in_progress = False
+        service.profile = self._current_vol2_profile()
+        self._apply_engine_widgets()
+        self._refresh_category_options()
+        self._populate_quick_plugins()
+        self._populate_all_plugins()
+        self._refresh_image_info()
+        self._update_controls()
+        progress = self.query_one("#progress-panel", ProgressPanel)
+        progress.set_idle(f"就绪 · 已发现 {len(plugins)} 个 Volatility 2 插件 · 按 F5")
+        runtime_label = (
+            "内置 Linux x86_64 运行时"
+            if service.using_bundled
+            else "外部 Vol2 命令"
+        )
+        self._log(
+            "success",
+            f"Volatility 2 {version} 就绪: {len(plugins)} 个可用插件，"
+            f"{len(profiles)} 个内置 profile（{runtime_label}）",
+        )
+        if failures:
+            shown = "; ".join(failures[:6])
+            suffix = f" 等共 {len(failures)} 条" if len(failures) > 6 else ""
+            self._log("warning", f"Volatility 2 加载警告: {shown}{suffix}")
+        if failures:
+            self._log("debug", "Volatility 2 加载警告详情:\n" + "\n".join(failures))
+        profile = self._current_vol2_profile()
+        if not profile:
+            self._log(
+                "warning",
+                "Volatility 2 未设置 Profile；请在左侧输入，例如 Win7SP1x64。"
+                "imageinfo/kdbgscan 可在未设置时运行，其他多数插件需要 profile。",
+            )
+            self._notify(
+                "请在左侧设置 Volatility 2 Profile（例如 Win7SP1x64）。",
+                title="Volatility 2",
+                severity="warning",
+            )
+        elif profile not in profiles:
+            self._log(
+                "info",
+                f"Volatility 2 profile {profile} 不在内置列表中；"
+                "如果是自定义 profile，可继续使用。",
+            )
+        if self.query_one("#quick-list", OptionList).option_count:
+            self.set_focus(self.query_one("#quick-list", OptionList))
+        elif self.query_one("#all-list", OptionList).option_count:
+            self.set_focus(self.query_one("#all-list", OptionList))
+
     def _bootstrap_ui(
         self,
         plugins: list[PluginInfo],
@@ -573,6 +876,7 @@ class Vol3TuiApp(App[None]):
         self.image_size = size
         self._load_error = plugin_error
         self._bootstrap_ready = True
+        self._bootstrap_in_progress = False
 
         self._refresh_category_options()
         self._populate_quick_plugins()
@@ -616,19 +920,35 @@ class Vol3TuiApp(App[None]):
             )
 
         if self.query_one("#quick-list", OptionList).option_count:
-            self.query_one("#quick-list", OptionList).focus()
+            self.set_focus(self.query_one("#quick-list", OptionList))
         elif self.query_one("#all-list", OptionList).option_count:
-            self.query_one("#all-list", OptionList).focus()
+            self.set_focus(self.query_one("#all-list", OptionList))
 
     def _bootstrap_failed(self, exc: BaseException) -> None:
         self._bootstrap_ready = False
-        text = f"{type(exc).__name__}: {exc}"
+        self._bootstrap_in_progress = False
+        text = str(exc).strip() or f"{type(exc).__name__}"
+        if not isinstance(exc, Volatility2Error):
+            text = f"{type(exc).__name__}: {exc}"
         self._load_error = text
         self._log("error", f"初始化失败: {text}")
-        self._notify("初始化失败，详情见日志。", title="vol3-tui", severity="error")
+        detail = getattr(exc, "detail", "")
+        if detail:
+            self._log("debug", str(detail))
+        self._notify(
+            "初始化失败，详情见日志。",
+            title=self._engine_label(),
+            severity="error",
+        )
         try:
-            self.query_one("#image-info", ImageInfoPanel).show_error(text)
+            self.query_one("#image-info", ImageInfoPanel).show_error(
+                text, engine_label=self._engine_label()
+            )
             self.query_one("#progress-panel", ProgressPanel).set_message("初始化失败")
+        except Exception:
+            pass
+        try:
+            self._apply_engine_widgets()
         except Exception:
             pass
         self._update_controls()
@@ -647,10 +967,15 @@ class Vol3TuiApp(App[None]):
     def _populate_quick_plugins(self) -> None:
         option_list = self.query_one("#quick-list", OptionList)
         option_list.clear_options()
-        entries = quick_plugins_for(self.plugins, self.detection.os)
+        if self.engine == ENGINE_VOL2:
+            quick_os = self._vol2_profile_os()
+            entries = quick_plugins_for_vol2(self.plugins, quick_os)
+        else:
+            quick_os = self.detection.os
+            entries = quick_plugins_for(self.plugins, quick_os)
         self._quick_map = entries
         labels = []
-        unknown_os = self.detection.os not in ("windows", "linux", "mac")
+        unknown_os = quick_os not in ("windows", "linux", "mac")
         for plugin in entries:
             label = self._plugin_menu_summary(plugin)
             if unknown_os:
@@ -691,6 +1016,33 @@ class Vol3TuiApp(App[None]):
         if self._bootstrap_ready:
             self._populate_all_plugins()
 
+    @on(Select.Changed, "#engine-select")
+    def _handle_engine_changed(self, event: Select.Changed) -> None:
+        value = event.value
+        if not isinstance(value, str) or value not in (ENGINE_VOL3, ENGINE_VOL2):
+            return
+        if value == self.engine:
+            return
+        if self._bootstrap_in_progress or self.job_running:
+            self._apply_engine_widgets()
+            self._notify(
+                "插件正在运行或引擎仍在加载，暂时不能切换引擎。",
+                title="引擎",
+                severity="warning",
+            )
+            return
+        self._switch_engine(value)
+
+    @on(Input.Changed, "#vol2-profile")
+    def _handle_vol2_profile_changed(self, event: Input.Changed) -> None:
+        value = event.value.strip()
+        self.config.vol2_profile = value
+        if self.vol2_service is not None:
+            self.vol2_service.profile = value
+        if self.engine == ENGINE_VOL2 and self._bootstrap_ready:
+            self._refresh_image_info()
+            self._populate_quick_plugins()
+
     @on(OptionList.OptionSelected, "#quick-list")
     def _handle_quick_selected(self, event: OptionList.OptionSelected) -> None:
         index = event.option_index
@@ -723,6 +1075,16 @@ class Vol3TuiApp(App[None]):
         self.current_plugin = chosen
         self._update_current_plugin_label()
         self._update_controls()
+        self._form_request += 1
+        token = self._form_request
+        if self.engine == ENGINE_VOL2:
+            self._notify(
+                f"正在读取 {chosen.shortcut} 的 Volatility 2 参数…",
+                title="Volatility 2",
+                severity="information",
+            )
+            self._load_vol2_specs(chosen, token)
+            return
         try:
             specs = self.service.parameter_specs(chosen.key)
         except Exception as exc:
@@ -733,9 +1095,76 @@ class Vol3TuiApp(App[None]):
                 severity="error",
             )
             return
+        self._push_parameter_form(chosen, specs)
+
+    def _push_parameter_form(
+        self, plugin: PluginInfo, specs: Sequence[ParameterSpec]
+    ) -> None:
         self.push_screen(
-            ParameterFormScreen(chosen, specs),
-            callback=lambda result: self._handle_form_result(chosen, result),
+            ParameterFormScreen(plugin, specs),
+            callback=lambda result: self._handle_form_result(plugin, result),
+        )
+
+    @work(thread=True, exclusive=True, group="vol2-form", name="load-vol2-specs")
+    def _load_vol2_specs(self, plugin: PluginInfo, token: int) -> None:
+        service = self.vol2_service
+        if service is None:
+            message = "Volatility 2 服务尚未初始化。"
+            try:
+                self.call_from_thread(
+                    self._vol2_specs_failed, plugin, token, message
+                )
+            except Exception:
+                pass
+            return
+        try:
+            specs = service.parameter_specs(plugin.key)
+        except Exception as exc:
+            message = str(exc).strip() or f"{type(exc).__name__}: {exc}"
+            try:
+                self.call_from_thread(
+                    self._vol2_specs_failed, plugin, token, message
+                )
+            except Exception:
+                pass
+            return
+        try:
+            self.call_from_thread(
+                self._vol2_specs_ready, plugin, token, specs
+            )
+        except Exception:
+            pass
+
+    def _vol2_specs_ready(
+        self,
+        plugin: PluginInfo,
+        token: int,
+        specs: list[ParameterSpec],
+    ) -> None:
+        if (
+            token != self._form_request
+            or self.engine != ENGINE_VOL2
+            or self.current_plugin is not plugin
+            or self._modal_open()
+            or self.job_running
+        ):
+            return
+        self._push_parameter_form(plugin, specs)
+
+    def _vol2_specs_failed(
+        self, plugin: PluginInfo, token: int, message: str
+    ) -> None:
+        if (
+            token != self._form_request
+            or self.engine != ENGINE_VOL2
+            or self.current_plugin is not plugin
+        ):
+            return
+        self._log("error", f"读取 {plugin.shortcut} 的 Vol2 参数失败: {message}")
+        self._notify(
+            f"无法读取 {plugin.shortcut} 的参数: {message}",
+            title="Volatility 2",
+            severity="error",
         )
 
     def _handle_form_result(
@@ -746,6 +1175,13 @@ class Vol3TuiApp(App[None]):
         self._start_plugin(plugin, result)
 
     def _start_plugin(self, plugin: PluginInfo, params: dict[str, object]) -> None:
+        if self.engine == ENGINE_VOL2 and self.vol2_service is None:
+            self._notify(
+                "Volatility 2 尚未初始化，请先重新加载引擎。",
+                title="Volatility 2",
+                severity="error",
+            )
+            return
         self.current_plugin = plugin
         self.current_table = None
         self._update_current_plugin_label()
@@ -769,13 +1205,24 @@ class Vol3TuiApp(App[None]):
         except Exception:
             pass
 
+        vol2_argv: tuple[str, ...] = ()
+        vol2_profile = ""
+        if self.engine == ENGINE_VOL2 and self.vol2_service is not None:
+            vol2_argv = self.vol2_service.base_argv
+            vol2_profile = self._current_vol2_profile()
+            self.vol2_service.profile = vol2_profile
         job = PluginJob(
             image_path=self.image_path,
             plugin_name=plugin.key,
             parameters=params,
-            symbol_dirs=self.config.symbol_dirs,
+            symbol_dirs=self.config.symbol_dirs if self.engine == ENGINE_VOL3 else (),
             output_dir=export_dir,
-            download_symbols=self.download_symbols,
+            download_symbols=(
+                self.download_symbols if self.engine == ENGINE_VOL3 else False
+            ),
+            engine=self.engine,
+            vol2_argv=vol2_argv,
+            vol2_profile=vol2_profile,
         )
         # Spawn from the UI/event-loop thread, then only read the queue from the
         # Textual worker thread. Starting multiprocessing from arbitrary threads
@@ -795,7 +1242,14 @@ class Vol3TuiApp(App[None]):
             return
         self.current_job = job
         self._update_controls()
-        self._log("info", f"运行插件 {plugin.shortcut}（后台子进程）")
+        if self.engine == ENGINE_VOL2:
+            self._log(
+                "info",
+                f"运行 Volatility 2 插件 {plugin.shortcut}"
+                f"（后台子进程，profile={vol2_profile or '未设置'}）",
+            )
+        else:
+            self._log("info", f"运行插件 {plugin.shortcut}（后台子进程）")
         self._log("info", f"  参数: {params}")
         self._run_job_worker(job, plugin)
 
@@ -869,20 +1323,28 @@ class Vol3TuiApp(App[None]):
         self._log(
             "success",
             f"{plugin.shortcut} 完成: {data.row_count} 行，{len(data.columns)} 列，"
-            f"{elapsed:.1f} 秒",
+            f"{elapsed:.1f} 秒"
+            + ("（Volatility 2）" if self.engine == ENGINE_VOL2 else ""),
         )
         if data.row_count == 0:
-            self._log("warning", "插件未返回任何行；请确认镜像、符号表与参数。")
+            if self.engine == ENGINE_VOL2:
+                self._log(
+                    "warning",
+                    "插件未返回任何行；请确认镜像、Vol2 Profile 与参数。",
+                )
+            else:
+                self._log("warning", "插件未返回任何行；请确认镜像、符号表与参数。")
         self.query_one("#progress-panel", ProgressPanel).set_progress(
             100.0, f"完成 · {data.row_count} 行"
         )
-        self._confirm_os_from_plugin(plugin)
-        if self.download_symbols:
-            # A successful run may have downloaded and converted a new PDB ISF;
-            # rescan in the background so the symbol panel reflects it.
-            self._refresh_symbols_worker()
+        if self.engine == ENGINE_VOL3:
+            self._confirm_os_from_plugin(plugin)
+            if self.download_symbols:
+                # A successful run may have downloaded and converted a new PDB
+                # ISF; rescan in the background so the symbol panel reflects it.
+                self._request_symbol_refresh()
         try:
-            self.query_one("#results-table", DataTable).focus()
+            self.set_focus(self.query_one("#results-table", DataTable))
         except Exception:
             pass
         self._update_controls()
@@ -903,14 +1365,14 @@ class Vol3TuiApp(App[None]):
             title=f"{plugin.shortcut} 失败",
             severity="error",
         )
-        if failure.needs_symbols:
+        if failure.needs_symbols and self.engine == ENGINE_VOL3:
             hint = self.symbol_manager.missing_hint(
                 self.detection,
                 self.symbol_status,
                 download_enabled=self.download_symbols,
             )
             self._log("info", hint)
-            self._refresh_symbols_worker()
+            self._request_symbol_refresh()
         self._update_controls()
 
     def _handle_job_crash(self, job: PluginJob, exc: BaseException) -> None:
@@ -931,6 +1393,8 @@ class Vol3TuiApp(App[None]):
         self._update_controls()
 
     def _confirm_os_from_plugin(self, plugin: PluginInfo) -> None:
+        if self.engine != ENGINE_VOL3:
+            return
         if plugin.os not in ("windows", "linux", "mac"):
             return
         previous = self.detection
@@ -1052,6 +1516,7 @@ class Vol3TuiApp(App[None]):
         table = panel.table_for_export(request.filtered_only)
         metadata = {
             "tool": f"vol3-tui {__version__}",
+            "engine": self.engine,
             "plugin": self.current_plugin.key,
             "image": str(self.image_path),
             "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1059,6 +1524,8 @@ class Vol3TuiApp(App[None]):
             "filter_text": panel.query if request.filtered_only else "",
             "row_count": table.row_count,
         }
+        if self.engine == ENGINE_VOL2:
+            metadata["profile"] = self._current_vol2_profile()
         try:
             written = export_table(
                 table,
@@ -1095,6 +1562,13 @@ class Vol3TuiApp(App[None]):
     def action_edit_symbol_dirs(self) -> None:
         if not self._action_guard():
             return
+        if self.engine != ENGINE_VOL3:
+            self._notify(
+                "符号目录和 ISF 扫描仅适用于 Volatility 3 引擎。",
+                title="Volatility 2",
+                severity="warning",
+            )
+            return
         if self.job_running:
             self._notify("插件正在运行；请等待完成或取消后再修改符号目录。", severity="warning")
             return
@@ -1117,7 +1591,7 @@ class Vol3TuiApp(App[None]):
         self.service.configure_symbols(normalized)
         self._save_config()
         self._log("info", "符号目录已更新: " + (", ".join(normalized) or "（仅使用内置目录）"))
-        self._refresh_symbols_worker()
+        self._request_symbol_refresh()
 
     def action_toggle_logs(self) -> None:
         if not self._action_guard():
@@ -1136,25 +1610,35 @@ class Vol3TuiApp(App[None]):
         self.exit()
 
     # --------------------------------------------------------- symbol refresh
+    def _request_symbol_refresh(self) -> None:
+        self._symbol_generation += 1
+        self._refresh_symbols_worker(self._symbol_generation)
+
     @work(thread=True, exclusive=True, group="symbols", name="refresh-symbols")
-    def _refresh_symbols_worker(self) -> None:
+    def _refresh_symbols_worker(self, generation: int) -> None:
         try:
             self.symbol_manager.invalidate_cache()
             status = self.symbol_manager.status(self.detection)
         except Exception as exc:
             try:
                 self.call_from_thread(
-                    self._symbol_refresh_failed, f"{type(exc).__name__}: {exc}"
+                    self._symbol_refresh_failed,
+                    generation,
+                    f"{type(exc).__name__}: {exc}",
                 )
             except Exception:
                 pass
             return
         try:
-            self.call_from_thread(self._symbol_refresh_done, status)
+            self.call_from_thread(
+                self._symbol_refresh_done, status, generation
+            )
         except Exception:
             pass
 
-    def _symbol_refresh_done(self, status: SymbolStatus) -> None:
+    def _symbol_refresh_done(self, status: SymbolStatus, generation: int) -> None:
+        if generation != self._symbol_generation or self.engine != ENGINE_VOL3:
+            return
         self.symbol_status = status
         self._refresh_image_info()
         self._log("info", f"符号目录扫描完成: {status.summary}")
@@ -1167,7 +1651,9 @@ class Vol3TuiApp(App[None]):
             )
         self._update_controls()
 
-    def _symbol_refresh_failed(self, message: str) -> None:
+    def _symbol_refresh_failed(self, generation: int, message: str) -> None:
+        if generation != self._symbol_generation:
+            return
         self._log("warning", f"扫描符号目录失败: {message}")
 
     # ------------------------------------------------------------- button hookup

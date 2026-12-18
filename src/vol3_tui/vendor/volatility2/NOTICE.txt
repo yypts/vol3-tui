@@ -1,0 +1,38 @@
+Bundled Volatility 2 runtime
+============================
+
+This directory contains unmodified assets from the official Volatility 2.6.1
+Linux x86_64 standalone release:
+
+  Release page: https://github.com/volatilityfoundation/volatility/releases/tag/2.6.1
+
+Binaries and source:
+
+  volatility_2.6_lin64_standalone   official Linux x86_64 standalone executable
+  volatility-2.6.zip                corresponding Volatility 2 source release
+  hashes.txt                        upstream release checksums
+
+Source archive:
+  https://github.com/volatilityfoundation/volatility/releases/download/2.6.1/volatility-2.6.zip
+  SHA-256: 5b73050d72bf94870ffce22843f03d4b0b7764011dec29ef1a0a5b1b46cf9295
+
+Standalone executable:
+  https://github.com/volatilityfoundation/volatility/releases/download/2.6.1/volatility_2.6_lin64_standalone.zip
+  Upstream zip SHA-256:       dc375a0f6909cb93ac17a10e28a0963fcd2decfc3c4291aadb7e5e0cbe28874a
+  Executable SHA-256:         f36943a7c3a483aff94e5b5bc219d5129dba093b42464e1ea5e70643585876fb
+
+The executable is a PyInstaller bundle that carries its own Python 2.7
+runtime and dependencies (including pycryptodome and distorm3).  Running it
+with --info reports "Volatility Foundation Volatility Framework 2.6" and
+exposes plugins such as lsadump, hashdump, cachedump, and apihooks with no
+import failures.
+
+License: GNU General Public License version 2 (see LICENSE.txt in this
+directory).  Volatility Framework is Copyright (c) The Volatility Foundation
+and contributors; see AUTHORS.txt, CREDITS.txt, and LEGAL.txt.  The included
+volatility-2.6.zip is the corresponding source release.
+
+vol3-tui invokes the executable as an external child process with argv and
+JSON output; it does not modify the binary or Volatility 2 source.  The
+bundled runtime is provided under GPLv2 alongside vol3-tui's MIT-licensed
+code; the licenses apply to their respective components.

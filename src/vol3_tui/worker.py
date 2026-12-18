@@ -108,6 +108,68 @@ def _arm_parent_death_signal() -> None:
         pass
 
 
+def _run_vol2(
+    payload: Mapping[str, Any],
+    protocol: _Protocol,
+    progress_callback: Any,
+) -> None:
+    from .vol2_service import Volatility2Error, run_vol2_plugin
+
+    def log_callback(level: int, message: str) -> None:
+        protocol.send(
+            {"kind": "log", "level": int(level), "message": str(message)},
+            ignore_errors=True,
+        )
+
+    try:
+        table = run_vol2_plugin(
+            base_argv=[str(item) for item in (payload.get("vol2_argv") or [])],
+            plugin_name=str(payload["plugin_name"]),
+            parameters=_decode_value(payload.get("parameters", {})) or {},
+            image_path=str(payload["image_path"]),
+            profile=str(payload.get("vol2_profile", "")),
+            output_dir=payload.get("output_dir"),
+            progress_callback=progress_callback,
+            log_callback=log_callback,
+        )
+    except BaseException as exc:
+        detail = getattr(exc, "detail", "") if isinstance(exc, Volatility2Error) else ""
+        message = str(exc).strip() or type(exc).__name__
+        if not isinstance(exc, Volatility2Error):
+            message = f"Volatility 2 执行异常: {type(exc).__name__}: {message}"
+        protocol.send(
+            {
+                "kind": "error",
+                "message": message,
+                "detail": str(detail or ""),
+                "needs_symbols": False,
+            },
+            ignore_errors=True,
+        )
+        return
+
+    try:
+        protocol.send(
+            {
+                "kind": "result",
+                "columns": table.columns,
+                "rows": table.rows,
+            }
+        )
+    except (TypeError, ValueError) as exc:
+        protocol.send(
+            {
+                "kind": "error",
+                "message": f"结果无法序列化: {exc}",
+                "detail": "",
+                "needs_symbols": False,
+            },
+            ignore_errors=True,
+        )
+    except BrokenPipeError:
+        return
+
+
 def _run(payload: Mapping[str, Any], protocol: _Protocol) -> None:
     from .volatility_service import VolatilityService, describe_exception
 
@@ -124,6 +186,10 @@ def _run(payload: Mapping[str, Any], protocol: _Protocol) -> None:
             },
             ignore_errors=True,
         )
+
+    if str(payload.get("engine", "vol3")) == "vol2":
+        _run_vol2(payload, protocol, progress_callback)
+        return
 
     try:
         download_symbols = bool(payload.get("download_symbols", False))

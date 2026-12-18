@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vol3-tui"
-version = "0.2.1"
-description = "A terminal UI for offline memory analysis with the Volatility 3 Python API"
+version = "0.4.0"
+description = "A terminal UI for offline memory analysis with Volatility 3 and a bundled Volatility 2 runtime"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
   { name = "vol3-tui contributors" },
 ]
-keywords = ["volatility", "memory-forensics", "tui", "textual"]
+keywords = ["volatility", "volatility2", "volatility3", "memory-forensics", "tui", "textual"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",

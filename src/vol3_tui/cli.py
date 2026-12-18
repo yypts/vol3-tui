@@ -22,19 +22,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vol3-tui",
         description=(
-            "离线分析内存镜像的 Volatility 3 终端界面。"
-            "插件通过 Volatility Python API 调用。默认强制离线，只读取本地符号；"
-            "可用 --download-symbols 显式允许 Volatility 下载其支持的符号。"
+            "离线分析内存镜像的 Volatility 终端界面。默认使用 Volatility 3 Python API；"
+            "Linux x86_64 发行包内置 Volatility 2 standalone（含 Python 2 运行时和依赖），"
+            "可用 --engine vol2 切换，也可外接自定义 Vol2 CLI。默认强制离线，只读取本地符号；"
+            "V3 可用 --download-symbols 显式允许 Volatility 下载其支持的符号。"
         ),
         epilog=(
             "示例:\n"
             "  vol3-tui memory.raw\n"
             "  vol3-tui memory.lime --symbol-dirs ~/symbols --symbol-dirs /data/isf\n"
             "  vol3-tui memory.lime --symbol-dirs '~/symbols;/data/isf'\n"
-            "  vol3-tui windows.raw --download-symbols\n\n"
-            "符号表: Windows 默认使用本地 ISF；Linux/macOS 需要与 banner 精确匹配的 ISF。"
+            "  vol3-tui windows.raw --download-symbols\n"
+            "  vol3-tui windows.raw --engine vol2 --vol2-profile Win7SP1x64\n"
+            "  vol3-tui windows.raw --engine vol2 --vol2-command /path/to/volatility \\\n"
+            "    --vol2-profile Win7SP1x64\n"
+            "  vol3-tui windows.raw --engine vol2 --vol2-python python2.7 \\\n"
+            "    --vol2-path /opt/volatility2 --vol2-profile Win7SP1x64\n\n"
+            "符号表: V3 的 Windows 默认使用本地 ISF；Linux/macOS 需要与 banner 精确匹配的 ISF。"
             "Volatility 3 的自动下载目前主要支持 Windows PDB。\n"
-            "网络默认关闭；--download-symbols 仅影响本次运行，不会写入配置。"
+            "网络默认关闭；--download-symbols 仅影响本次运行，不会写入配置。\n"
+            "Vol2: Linux x86_64 发行包内置官方 Vol2 standalone（含 Python 2 与依赖），"
+            "未配置路径时自动使用内置运行时；也可用 --vol2-command 或 "
+            "--vol2-python + --vol2-path 覆盖。引擎选择、配置的 Vol2 路径和 profile "
+            "会写入配置文件；命令行 --vol2-* 覆盖配置，引擎与 profile 也可在界面内切换/编辑。"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -77,6 +87,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="本次运行强制离线，即使配置中开启了 [network].download_symbols。",
     )
     parser.set_defaults(download_symbols=None)
+    parser.add_argument(
+        "--engine",
+        choices=("vol3", "vol2"),
+        help=(
+            "选择 Volatility 引擎（默认读取配置，初始为 vol3）。"
+            "vol3 使用 Python API；vol2 使用内置或配置的 Volatility 2 CLI。"
+        ),
+    )
+    parser.add_argument(
+        "--vol2-command",
+        metavar="PATH",
+        help=(
+            "Volatility 2 可执行文件路径（覆盖内置运行时与 PATH 自动探测，"
+            "例如 volatility 或打包版本）。优先于 --vol2-python/--vol2-path。"
+        ),
+    )
+    parser.add_argument(
+        "--vol2-python",
+        metavar="PATH",
+        help="自定义 Vol2 源码模式的 Python 2 解释器路径；与 --vol2-path 一起使用；留空使用内置运行时。",
+    )
+    parser.add_argument(
+        "--vol2-path",
+        metavar="PATH",
+        help="自定义 Volatility 2 的 vol.py 或源码目录路径；与 --vol2-python 一起使用。",
+    )
+    parser.add_argument(
+        "--vol2-profile",
+        metavar="PROFILE",
+        help="Volatility 2 profile，例如 Win7SP1x64；可在界面内继续修改。",
+    )
     parser.add_argument(
         "--version",
         action="version",
@@ -144,6 +185,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     config.last_image = str(image_path)
     config.export_dir = str(config.export_dir or "~/vol3-tui-exports")
+    if args.engine is not None:
+        config.engine = args.engine
+    if args.vol2_command is not None:
+        config.vol2_command = args.vol2_command.strip()
+    if args.vol2_python is not None:
+        config.vol2_python = args.vol2_python.strip()
+    if args.vol2_path is not None:
+        config.vol2_path = args.vol2_path.strip()
+    if args.vol2_profile is not None:
+        config.vol2_profile = args.vol2_profile.strip()
     download_symbols = _resolve_download_symbols(
         config.download_symbols, args.download_symbols
     )

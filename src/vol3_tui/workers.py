@@ -63,6 +63,9 @@ class PluginJob:
         symbol_dirs: Sequence[str] = (),
         output_dir: Path | str | None = None,
         download_symbols: bool = False,
+        engine: str = "vol3",
+        vol2_argv: Sequence[str] = (),
+        vol2_profile: str = "",
     ) -> None:
         self.image_path = str(image_path)
         self.plugin_name = plugin_name
@@ -70,6 +73,11 @@ class PluginJob:
         self.symbol_dirs = tuple(str(item) for item in symbol_dirs)
         self.output_dir = str(output_dir) if output_dir is not None else None
         self.download_symbols = bool(download_symbols)
+        if engine not in ("vol3", "vol2"):
+            raise ValueError(f"unsupported engine: {engine}")
+        self.engine = engine
+        self.vol2_argv = tuple(str(item) for item in vol2_argv)
+        self.vol2_profile = str(vol2_profile)
         self._process: subprocess.Popen[bytes] | None = None
         self._started = False
         self._finished = False
@@ -96,6 +104,9 @@ class PluginJob:
             "symbol_dirs": list(self.symbol_dirs),
             "output_dir": self.output_dir,
             "download_symbols": self.download_symbols,
+            "engine": self.engine,
+            "vol2_argv": list(self.vol2_argv),
+            "vol2_profile": self.vol2_profile,
         }
 
     @property
