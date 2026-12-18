@@ -62,12 +62,14 @@ class PluginJob:
         parameters: Mapping[str, Any],
         symbol_dirs: Sequence[str] = (),
         output_dir: Path | str | None = None,
+        download_symbols: bool = False,
     ) -> None:
         self.image_path = str(image_path)
         self.plugin_name = plugin_name
         self.parameters = dict(parameters)
         self.symbol_dirs = tuple(str(item) for item in symbol_dirs)
         self.output_dir = str(output_dir) if output_dir is not None else None
+        self.download_symbols = bool(download_symbols)
         self._process: subprocess.Popen[bytes] | None = None
         self._started = False
         self._finished = False
@@ -93,6 +95,7 @@ class PluginJob:
             "parameters": _encode_value(self.parameters),
             "symbol_dirs": list(self.symbol_dirs),
             "output_dir": self.output_dir,
+            "download_symbols": self.download_symbols,
         }
 
     @property

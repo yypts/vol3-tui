@@ -332,7 +332,11 @@ class SymbolManager:
         )
 
     def missing_hint(
-        self, detection: OsDetection, status: SymbolStatus | None = None
+        self,
+        detection: OsDetection,
+        status: SymbolStatus | None = None,
+        *,
+        download_enabled: bool = False,
     ) -> str:
         """Produce concrete, copy-pasteable guidance for missing symbols."""
 
@@ -393,5 +397,22 @@ class SymbolManager:
             "（可重复指定，一次多个用分号分隔）"
         )
         lines.append("  或在界面中按 F3 添加/删除符号目录；配置会记住这些路径。")
-        lines.append("网络下载已禁用：vol3-tui 不会自动联网获取符号表。")
+        if download_enabled:
+            if os_name == "windows":
+                lines.append(
+                    "本次运行已显式允许联网下载：Volatility 会尝试从 Microsoft Symbol "
+                    "Server 获取并转换匹配的 Windows PDB；请确认网络可达，且符号目录中"
+                    "第一个可写目录可用于保存生成的 ISF（建议用 --symbol-dirs 指定）。"
+                )
+            else:
+                lines.append(
+                    "本次运行已显式允许联网下载，但 Volatility 3 的自动下载目前主要支持 "
+                    "Windows PDB；Linux/macOS 仍需本地生成并匹配 banner 的 ISF。"
+                )
+        else:
+            lines.append(
+                "网络下载已禁用：vol3-tui 不会自动联网获取符号表。"
+                "如需允许，可在启动时加 --download-symbols，或在配置 "
+                "[network] download_symbols = true（默认仍为关闭）。"
+            )
         return "\n".join(lines)

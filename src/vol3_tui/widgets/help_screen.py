@@ -53,12 +53,14 @@ class HelpScreen(ModalScreen[None]):
 
         text.append("\n插件与符号表\n", style="bold underline")
         for line in [
-            "Windows 需要与内核 PDB 签名（GUID + age）匹配的本地 ISF；"
-            "PDB 转换工具可使用 Volatility 自带的 pdbconv.py。",
+            "Windows 使用与内核 PDB 签名（GUID + age）匹配的 ISF；本地 PDB 可用 "
+            "Volatility 自带的 pdbconv.py 转换。",
             "Linux/macOS 需要与镜像内核 banner 精确匹配的 ISF，"
             "可用 dwarf2json 从调试内核生成并放入 <符号目录>/linux/ 或 mac/。",
             "缺失时会显示期望 OS/版本、已搜索目录、放置方法和命令行示例。",
-            "vol3-tui 不会自动联网获取符号；Volatility 的自动 PDB 下载入口在运行进程中被禁用。",
+            "默认离线并禁用自动 PDB 下载。启动时加 --download-symbols 可显式允许本次运行联网；"
+            "持久开启需在配置 [network] download_symbols = true。",
+            "Volatility 3 的自动下载目前主要支持 Windows PDB；Linux/macOS 仍需匹配的本地 ISF。",
             "可用：vol3-tui IMAGE --symbol-dirs /path/to/symbols 指定目录"
             "（可重复或分号分隔），或在界面按 F3 管理并记住。",
         ]:

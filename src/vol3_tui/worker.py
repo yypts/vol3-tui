@@ -3,7 +3,9 @@
 The parent sends a JSON configuration on stdin. This process emits JSON Lines
 events on a private duplicate of stdout; ordinary stdout is redirected to
 stderr so incidental prints from third-party plugins cannot corrupt the
-protocol. No network access is enabled.
+protocol. Symbol downloads remain disabled unless the parent's explicit flag
+enables Volatility's own symbol retrieval; Linux/macOS ISF auto-download is not
+provided by upstream.
 """
 
 from __future__ import annotations
@@ -124,7 +126,7 @@ def _run(payload: Mapping[str, Any], protocol: _Protocol) -> None:
         )
 
     try:
-        VolatilityService.enforce_offline()
+        download_symbols = bool(payload.get("download_symbols", False))
         table = VolatilityService.run_plugin(
             str(payload["plugin_name"]),
             _decode_value(payload.get("parameters", {})) or {},
@@ -132,6 +134,7 @@ def _run(payload: Mapping[str, Any], protocol: _Protocol) -> None:
             progress_callback=progress_callback,
             output_dir=payload.get("output_dir"),
             symbol_dirs=payload.get("symbol_dirs", []) or [],
+            download_symbols=download_symbols,
         )
     except BaseException as exc:
         failure = describe_exception(exc)

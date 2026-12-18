@@ -33,6 +33,12 @@ from .symbol_manager import configure_volatility_symbol_paths
 
 vollog = logging.getLogger(__name__)
 
+# Keep the original descriptor rather than a bound method so offline mode can be
+# lifted for an explicit, user-requested download run and then re-armed.
+_ORIGINAL_PDB_DOWNLOAD_DESCRIPTOR = pdbutil.PDBUtility.__dict__.get(
+    "download_pdb_isf"
+)
+
 
 class ParameterError(ValueError):
     """Raised when a form value cannot be converted for a plugin requirement."""
@@ -509,32 +515,49 @@ class VolatilityService:
     _plugin_classes: dict[str, Type[Any]] = {}
     _plugin_infos: list[PluginInfo] = []
     _load_failures: list[str] = []
-    _offline_ready = False
+    _network_mode: bool | None = None
 
     @classmethod
-    def enforce_offline(cls) -> None:
-        """Disable Volatility's network symbol retrieval for this process."""
+    def enforce_offline(cls, *, allow_download: bool = False) -> None:
+        """Configure Volatility symbol networking for this process.
 
-        if not cls._offline_ready:
-            constants.OFFLINE = True
-            constants.REMOTE_ISF_URL = None
-            constants.PARALLELISM = constants.Parallelism.Off
-            # Volatility falls back to Microsoft's symbol server inside
-            # PDBUtility.load_windows_symbol_table when no local ISF matches.
-            # Replace that entry point rather than modifying framework source.
-            pdbutil.PDBUtility.download_pdb_isf = classmethod(  # type: ignore[method-assign]
-                _disabled_pdb_download
-            )
-            cls._offline_ready = True
-        else:
-            constants.OFFLINE = True
-            constants.REMOTE_ISF_URL = None
+        Offline is the default and remains in force unless the user explicitly
+        requests a download run (CLI flag or persisted opt-in configuration).
+        In download mode Volatility's original PDB download entry point is
+        restored; Linux/macOS auto-download is not provided by upstream.
+        """
+
+        constants.PARALLELISM = constants.Parallelism.Off
+        constants.REMOTE_ISF_URL = None
+        if allow_download:
+            constants.OFFLINE = False
+            if _ORIGINAL_PDB_DOWNLOAD_DESCRIPTOR is not None:
+                pdbutil.PDBUtility.download_pdb_isf = _ORIGINAL_PDB_DOWNLOAD_DESCRIPTOR  # type: ignore[method-assign]
+            if cls._network_mode is not True:
+                vollog.warning(
+                    "已显式允许符号联网下载（Volatility 的自动下载主要支持 Windows PDB；"
+                    "Linux/macOS ISF 仍需本地匹配文件）。"
+                )
+            cls._network_mode = True
+            return
+
+        constants.OFFLINE = True
+        # Volatility falls back to Microsoft's symbol server inside
+        # PDBUtility.load_windows_symbol_table when no local ISF matches.
+        # Replace that entry point rather than modifying framework source.
+        pdbutil.PDBUtility.download_pdb_isf = classmethod(  # type: ignore[method-assign]
+            _disabled_pdb_download
+        )
+        cls._network_mode = False
 
     @classmethod
     def load_plugins(cls) -> dict[str, Type[Any]]:
         with cls._registry_lock:
             if not cls._loaded:
-                cls.enforce_offline()
+                # Respect an already-chosen per-run network mode; default to
+                # offline only when no mode has been set yet.
+                if cls._network_mode is None:
+                    cls.enforce_offline()
                 failures = framework.import_files(volatility_plugins, True)
                 plugin_classes = dict(framework.list_plugins())
                 infos = [
@@ -683,10 +706,11 @@ class VolatilityService:
         progress_callback: Callable[[float, str], None] | None = None,
         output_dir: Path | str | None = None,
         symbol_dirs: Iterable[str] = (),
+        download_symbols: bool = False,
     ) -> TableData:
         """Construct and run a plugin through the Volatility Python API."""
 
-        cls.enforce_offline()
+        cls.enforce_offline(allow_download=download_symbols)
         cls.configure_symbols(symbol_dirs)
         plugin_class = cls.resolve_plugin(plugin_name)
         specs = cls.parameter_specs(plugin_name)

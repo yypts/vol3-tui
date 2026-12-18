@@ -13,14 +13,20 @@ class ProbeJob(PluginJob):
         return [sys.executable, "-m", "tests.worker_probe"]
 
 
-def _job(scenario: str) -> ProbeJob:
+def _job(scenario: str, *, download_symbols: bool = False) -> ProbeJob:
     return ProbeJob(
         image_path="/tmp/not-used.raw",
         plugin_name=scenario,
         parameters={},
         symbol_dirs=[],
         output_dir=None,
+        download_symbols=download_symbols,
     )
+
+
+def test_job_payload_carries_the_opt_in_download_flag():
+    assert _job("probe_result")._payload()["download_symbols"] is False
+    assert _job("probe_result", download_symbols=True)._payload()["download_symbols"] is True
 
 
 def test_progress_log_and_result_events_are_decoded():

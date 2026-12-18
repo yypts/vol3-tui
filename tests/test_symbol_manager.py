@@ -66,6 +66,21 @@ def test_symbol_status_counts_isf_per_os_and_distinguishes_other_os(tmp_path):
     assert "OS 未识别" in unknown.summary
 
 
+def test_missing_hint_changes_wording_when_downloads_are_explicitly_enabled(tmp_path):
+    manager = SymbolManager([], builtin_dirs=[])
+    linux_detection = OsDetection(
+        os="linux", confidence="medium", banner="Linux version 6.1.0-test"
+    )
+    linux_hint = manager.missing_hint(linux_detection, download_enabled=True)
+    assert "主要支持 Windows PDB" in linux_hint
+    assert "网络下载已禁用" not in linux_hint
+
+    windows_detection = OsDetection(os="windows", confidence="medium")
+    windows_hint = manager.missing_hint(windows_detection, download_enabled=True)
+    assert "Microsoft Symbol Server" in windows_hint
+    assert "已显式允许联网下载" in windows_hint
+
+
 def test_missing_hint_is_actionable_and_contains_version_and_directories(tmp_path):
     root = tmp_path / "symbols"
     root.mkdir()

@@ -61,6 +61,7 @@ class AppConfig:
     export_dir: str = DEFAULT_EXPORT_DIR
     last_image: str = ""
     show_logs: bool = True
+    download_symbols: bool = False
 
     def export_dir_path(self) -> Path:
         value = self.export_dir.strip() if self.export_dir else DEFAULT_EXPORT_DIR
@@ -76,16 +77,22 @@ class AppConfig:
             "ui": {
                 "show_logs": bool(self.show_logs),
             },
+            "network": {
+                "download_symbols": bool(self.download_symbols),
+            },
         }
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "AppConfig":
         general = data.get("general", {})
         ui = data.get("ui", {})
+        network = data.get("network", {})
         if not isinstance(general, Mapping):
             raise ConfigError("配置中的 [general] 必须是一个表。")
         if not isinstance(ui, Mapping):
             raise ConfigError("配置中的 [ui] 必须是一个表。")
+        if not isinstance(network, Mapping):
+            raise ConfigError("配置中的 [network] 必须是一个表。")
 
         raw_dirs = general.get("symbol_dirs", [])
         if raw_dirs is None:
@@ -107,11 +114,16 @@ class AppConfig:
         if not isinstance(show_logs, bool):
             raise ConfigError("[ui].show_logs 必须是布尔值。")
 
+        download_symbols = network.get("download_symbols", False)
+        if not isinstance(download_symbols, bool):
+            raise ConfigError("[network].download_symbols 必须是布尔值。")
+
         return cls(
             symbol_dirs=normalize_symbol_dirs(raw_dirs),
             export_dir=export_dir.strip(),
             last_image=last_image,
             show_logs=show_logs,
+            download_symbols=download_symbols,
         )
 
 
@@ -144,7 +156,7 @@ def render_config(config: AppConfig) -> str:
     dirs = ", ".join(_toml_string(item) for item in config.symbol_dirs)
     lines = [
         "# vol3-tui configuration",
-        "# 符号目录只用于读取本地 ISF；它不会触发任何下载。",
+        "# 符号目录用于读取本地 ISF；联网下载由 [network] 显式控制。",
         "",
         "[general]",
         f"symbol_dirs = [{dirs}]",
@@ -153,6 +165,10 @@ def render_config(config: AppConfig) -> str:
         "",
         "[ui]",
         f"show_logs = {'true' if config.show_logs else 'false'}",
+        "",
+        "[network]",
+        "# 默认关闭。开启后仅允许 Volatility 自动下载其支持的符号（主要是 Windows PDB）。",
+        f"download_symbols = {'true' if config.download_symbols else 'false'}",
         "",
     ]
     return "\n".join(lines)

@@ -32,6 +32,7 @@ class ImageInfoPanel(Static):
         detection: OsDetection,
         status: SymbolStatus,
         plugin_count: int,
+        download_symbols: bool = False,
     ) -> None:
         text = Text()
         text.append("镜像\n", style="bold")
@@ -40,6 +41,12 @@ class ImageInfoPanel(Static):
         text.append(f"{human_size(size)} · 格式 {detection.image_format}\n")
         text.append("OS    ", style="bold")
         text.append(f"{detection.label}\n")
+        text.append("下载  ", style="bold")
+        if download_symbols:
+            text.append("允许（仅 Windows PDB）", style="yellow")
+        else:
+            text.append("禁用（离线）", style="dim")
+        text.append("\n")
         text.append("符号  ", style="bold")
         verified = status.has_symbols and detection.confidence == "confirmed"
         if status.has_symbols:

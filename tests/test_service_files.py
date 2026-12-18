@@ -39,3 +39,16 @@ def test_offline_enforcement_disables_volatility_pdb_download(monkeypatch):
     assert constants.OFFLINE is True
     assert constants.REMOTE_ISF_URL is None
     assert getattr(PDBUtility.download_pdb_isf, "__name__", "") == "_disabled_pdb_download"
+
+
+def test_explicit_download_mode_restores_original_pdb_download(monkeypatch):
+    monkeypatch.setattr(constants, "OFFLINE", True)
+    try:
+        VolatilityService.enforce_offline(allow_download=True)
+        assert constants.OFFLINE is False
+        assert getattr(PDBUtility.download_pdb_isf, "__name__", "") == "download_pdb_isf"
+        VolatilityService.enforce_offline(allow_download=False)
+        assert constants.OFFLINE is True
+        assert getattr(PDBUtility.download_pdb_isf, "__name__", "") == "_disabled_pdb_download"
+    finally:
+        VolatilityService.enforce_offline()

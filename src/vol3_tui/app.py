@@ -304,12 +304,18 @@ class Vol3TuiApp(App[None]):
         config: AppConfig,
         config_path: Path | str,
         startup_warnings: Sequence[str] = (),
+        download_symbols: bool | None = None,
     ) -> None:
         super().__init__()
         self.image_path = Path(image_path).expanduser().absolute()
         self.config = config
         self.config_path = Path(config_path).expanduser()
         self.startup_warnings = list(startup_warnings)
+        self.download_symbols = (
+            config.download_symbols
+            if download_symbols is None
+            else bool(download_symbols)
+        )
         self.config.symbol_dirs = normalize_symbol_dirs(self.config.symbol_dirs)
         self.config.last_image = str(self.image_path)
 
@@ -398,6 +404,18 @@ class Vol3TuiApp(App[None]):
         self.query_one("#image-info", ImageInfoPanel).show_loading(self.image_path)
         self._log("info", f"vol3-tui {__version__} 启动")
         self._log("info", f"镜像: {self.image_path}")
+        if self.download_symbols:
+            self._log(
+                "warning",
+                "符号下载: 已显式允许（仅主要支持 Windows PDB；Linux/macOS ISF 仍需本地匹配文件）",
+            )
+            self._notify(
+                "已显式允许符号联网下载；自动下载目前主要支持 Windows PDB。",
+                title="符号下载已开启",
+                severity="warning",
+            )
+        else:
+            self._log("info", "符号下载: 已禁用（离线模式）")
         for warning in self.startup_warnings:
             self._log("warning", warning)
         self._update_controls()
@@ -452,6 +470,7 @@ class Vol3TuiApp(App[None]):
                 detection=self.detection,
                 status=self.symbol_status,
                 plugin_count=len(self.plugins),
+                download_symbols=self.download_symbols,
             )
         except Exception:
             pass
@@ -588,7 +607,12 @@ class Vol3TuiApp(App[None]):
             )
         elif not status.has_symbols:
             self._log("warning", status.summary)
-            self._log("info", self.symbol_manager.missing_hint(detection, status))
+            self._log(
+                "info",
+                self.symbol_manager.missing_hint(
+                    detection, status, download_enabled=self.download_symbols
+                ),
+            )
 
         if self.query_one("#quick-list", OptionList).option_count:
             self.query_one("#quick-list", OptionList).focus()
@@ -750,6 +774,7 @@ class Vol3TuiApp(App[None]):
             parameters=params,
             symbol_dirs=self.config.symbol_dirs,
             output_dir=export_dir,
+            download_symbols=self.download_symbols,
         )
         # Spawn from the UI/event-loop thread, then only read the queue from the
         # Textual worker thread. Starting multiprocessing from arbitrary threads
@@ -851,6 +876,10 @@ class Vol3TuiApp(App[None]):
             100.0, f"完成 · {data.row_count} 行"
         )
         self._confirm_os_from_plugin(plugin)
+        if self.download_symbols:
+            # A successful run may have downloaded and converted a new PDB ISF;
+            # rescan in the background so the symbol panel reflects it.
+            self._refresh_symbols_worker()
         try:
             self.query_one("#results-table", DataTable).focus()
         except Exception:
@@ -874,7 +903,11 @@ class Vol3TuiApp(App[None]):
             severity="error",
         )
         if failure.needs_symbols:
-            hint = self.symbol_manager.missing_hint(self.detection, self.symbol_status)
+            hint = self.symbol_manager.missing_hint(
+                self.detection,
+                self.symbol_status,
+                download_enabled=self.download_symbols,
+            )
             self._log("info", hint)
             self._refresh_symbols_worker()
         self._update_controls()
@@ -1081,7 +1114,12 @@ class Vol3TuiApp(App[None]):
         self._refresh_image_info()
         self._log("info", f"符号目录扫描完成: {status.summary}")
         if self.detection.os != "unknown" and not status.has_symbols:
-            self._log("info", self.symbol_manager.missing_hint(self.detection, status))
+            self._log(
+                "info",
+                self.symbol_manager.missing_hint(
+                    self.detection, status, download_enabled=self.download_symbols
+                ),
+            )
         self._update_controls()
 
     def _symbol_refresh_failed(self, message: str) -> None:

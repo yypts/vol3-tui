@@ -21,6 +21,7 @@ def test_missing_file_returns_defaults(tmp_path):
     assert config.symbol_dirs == []
     assert config.export_dir == "~/vol3-tui-exports"
     assert config.show_logs is True
+    assert config.download_symbols is False
 
 
 def test_config_round_trip(tmp_path):
@@ -30,6 +31,7 @@ def test_config_round_trip(tmp_path):
         export_dir="/tmp/exports",
         last_image="/tmp/image.raw",
         show_logs=False,
+        download_symbols=True,
     )
     written = save_config(path, original)
     assert written == path
@@ -64,6 +66,9 @@ def test_invalid_value_types_raise_config_error(tmp_path):
     path.write_text('[ui]\nshow_logs = "yes"\n', encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)
+    path.write_text("[network]\ndownload_symbols = 1\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
 
 
 def test_rendered_config_is_valid_toml(tmp_path):
@@ -79,6 +84,8 @@ def test_rendered_config_is_valid_toml(tmp_path):
     loaded = load_config(path)
     assert loaded.symbol_dirs == ["/tmp/one", '/tmp/two "quoted"']
     assert loaded.last_image == "/tmp/a\\b"
+    assert "[network]" in text
+    assert "download_symbols = false" in text
 
 
 def test_save_config_creates_parent_and_does_not_leave_temp(tmp_path):

@@ -6,10 +6,10 @@
 - 插件发现、参数表单、后台执行、进度与取消
 - 结果表格支持列排序、全字段过滤/高亮、行详情、CSV/JSON 导出
 - 自动探测 OS 类型，提示/管理本地 ISF 符号表
-- **不自动联网**；Windows PDB 自动下载入口在运行进程中禁用
+- 默认离线；可用 `--download-symbols` 显式允许联网下载 Volatility 支持的符号
 - 默认只使用本地符号目录，缺失时给出可操作提示
 
-当前版本 `0.1.0`，面向 Linux。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 开发与测试。
+当前版本 `0.2.0`，面向 Linux。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 开发与测试。
 
 > 需要真实镜像验收 Windows/Linux 常用插件的用户，请提供镜像和对应符号表；本仓库没有附带真实内存镜像或完整的操作系统符号表。验证范围见[测试与验证](#测试与验证)。
 
@@ -41,7 +41,7 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-项目没有发布到 PyPI；安装命令里的 `.` 指当前源码目录。首次安装依赖需要能访问 Python 包索引，程序运行时不访问网络获取符号表。
+项目没有发布到 PyPI；安装命令里的 `.` 指当前源码目录。首次安装依赖需要能访问 Python 包索引；程序默认离线，只有显式启用符号下载时才会联网获取 Volatility 支持的符号。
 
 依赖版本范围写在 [`pyproject.toml`](pyproject.toml)：
 
@@ -59,6 +59,7 @@ vol3-tui /path/to/memory.raw
 vol3-tui /path/to/memory.lime --symbol-dirs ~/symbols --symbol-dirs /data/isf
 vol3-tui /path/to/memory.lime --symbol-dirs '~/symbols;/data/isf'
 vol3-tui /path/to/memory.avml --config /path/to/config.toml
+vol3-tui /path/to/windows.raw --download-symbols --symbol-dirs ~/vol3-symbols
 ```
 
 打开后：
@@ -70,6 +71,23 @@ vol3-tui /path/to/memory.avml --config /path/to/config.toml
 5. `F2` 导出；默认导出一个新的时间戳文件名，已有文件需要再次确认才会覆盖。
 
 镜像格式是通过文件签名给出提示，实际解析由 Volatility 3 的 layer stacker 完成，支持 raw/dd、LiME、AVML、ELF core、Windows crash dump 等 Volatility 能处理的格式。UI 还可能把 gzip/xz 头识别为压缩容器；这不代表 Volatility 一定能自动解开它。
+
+### 启用符号下载
+
+符号联网下载**默认关闭**。如果你明确需要它，有两种启用方式：
+
+```bash
+# 仅本次运行允许；不会写入配置
+vol3-tui /path/to/windows.raw --download-symbols
+
+# 或者持久开启配置文件中的 [network] download_symbols = true
+vol3-tui /path/to/windows.raw
+```
+
+- 建议同时用 `--symbol-dirs ~/vol3-symbols` 指向一个可写目录，这样下载并转换出的 ISF 会保存在你控制的位置。
+- `--download-symbols` 只影响本次运行，**不会**把设置写进配置；配置中的 `download_symbols = true` 才会持久开启。
+- `--no-download-symbols` 可以临时覆盖配置中的开启状态，强制本次离线。
+- 自动下载目前只由 Volatility 3 支持 **Windows PDB → ISF**；Linux/macOS 仍需要与镜像 banner 匹配的本地 ISF。具体说明见[符号表](#符号表isf)。
 
 ## 快捷键
 
@@ -90,7 +108,7 @@ vol3-tui /path/to/memory.avml --config /path/to/config.toml
 
 ## 界面说明
 
-- **镜像信息**：路径、大小、识别格式、启发式 OS 结果、符号候选数量、已发现插件数。OS 和符号数只是初始提示：OS 可由插件成功执行后确认，ISF 是否真正匹配由插件运行时决定。
+- **镜像信息**：路径、大小、识别格式、启发式 OS 结果、下载模式、符号候选数量、已发现插件数。OS 和符号数只是初始提示：OS 可由插件成功执行后确认，ISF 是否真正匹配由插件运行时决定；下载模式会明确显示“禁用（离线）”或“允许（仅 Windows PDB）”。
 - **快捷插件**：按识别到的 OS 列出常用入口，例如 `windows.pslist`、`windows.pstree`、`windows.netscan`、`windows.cmdline`、`linux.pslist`、`linux.bash`、`linux.sockstat`。OS 未知时列出全部快捷入口；任意插件的完整列表始终在“全部”标签中。
 - **全部插件**：按名称/描述搜索，按功能分类过滤，例如“Windows / 进程”“Linux / 网络”“Windows / 凭据与安全”。未加载的插件通常是缺少可选依赖，日志会说明。
 - **参数表单**：根据插件 requirement 自动生成；支持布尔开关、文本、整数、下拉选项、逗号分隔列表。必填项没有默认值时不能为空。复杂、嵌套、符号表/翻译层等内部 requirement 不显示，由 Volatility automagic 负责满足。
@@ -101,7 +119,7 @@ vol3-tui /path/to/memory.avml --config /path/to/config.toml
 
 ## 符号表（ISF）
 
-Volatility 3 需要匹配目标内核的 Intermediate Symbol Format 文件。`vol3-tui` 不下载符号，只检查本地目录并把这些目录配置给 Volatility。
+Volatility 3 需要匹配目标内核的 Intermediate Symbol Format 文件。`vol3-tui` 默认只检查本地目录并把这些目录配置给 Volatility；只有显式开启下载时，才会允许 Volatility 的联网符号流程。
 
 默认符号搜索路径包括：
 
@@ -128,9 +146,25 @@ Volatility 3 需要匹配目标内核的 Intermediate Symbol Format 文件。`vo
 - **Linux/macOS**：ISF 中必须带有与镜像内核 **banner 逐字符相同** 的标识，包括版本、编译时间、编译器信息等。文件名本身不决定匹配，但建议按内核名组织以便管理。
 - 支持纯 JSON 和 `.json.gz` / `.json.xz` / `.json.bz2`。Volatility 还支持 ZIP 中的 ISF；当前符号状态计数不展开 ZIP，所以显示的数量可能偏少。
 
+### Windows：自动下载（需显式开启）
+
+Windows 是 Volatility 3 目前唯一能自动获取符号的主要场景：当本地找不到匹配的内核 ISF 时，Volatility 可以根据镜像中的 PDB 签名访问 Microsoft Symbol Server，下载对应 PDB 并转换为 ISF。
+
+```bash
+vol3-tui /evidence/windows.raw \
+  --download-symbols \
+  --symbol-dirs ~/vol3-symbols
+```
+
+- 默认仍然离线。只加 `--download-symbols` 时，本次运行允许下载；退出后不会保存这个开关。
+- 要持久开启，在配置文件中设置 `[network] download_symbols = true`，或用 `--no-download-symbols` 在单个会话中强制关闭。
+- 下载要求网络可达，并且符号搜索目录中至少有一个可写目录。强烈建议用 `--symbol-dirs` 指定专用可写目录；否则 Volatility 可能写入它能找到的第一个可写符号目录（可能是安装目录或缓存目录）。
+- 下载成功后，Volatility 会生成并缓存 ISF；之后的会话即使关闭下载，也可以直接复用这些本地文件。
+- Linux/macOS 不会因为这个开关自动获得 ISF；它们仍需要下方的手动流程。详见 [FAQ](#faq)。
+
 ### Windows：从本地 PDB 生成 ISF
 
-`vol3-tui` 禁用了 Volatility 的自动 PDB 下载。只要在能访问符号的环境里（或由你从可信渠道）准备好匹配的 PDB，就可以离线转换：
+你也可以完全离线地准备符号。先获得匹配的 PDB，再转换：
 
 ```bash
 python -m volatility3.framework.symbols.windows.pdbconv \
@@ -168,7 +202,7 @@ banner 不匹配时 Volatility 不会加载该 ISF。先在“全部”标签运
 - `pdbconv` / `dwarf2json` 的放置方法
 - 用命令行或 `F3` 指定目录的方法
 
-同时会明确说明网络下载已禁用。
+同时会说明当前的网络下载状态：默认提示如何用 `--download-symbols` 或配置开启；开启时提示 Linux/macOS 仍需本地文件。
 
 官方参考：[Using Volatility 3 as a Library](https://volatility3.readthedocs.io/en/latest/using-as-a-library.html) 与 [Creating New Symbol Tables](https://volatility3.readthedocs.io/en/latest/symbol-tables.html)。
 
@@ -191,12 +225,19 @@ last_image = "/evidence/memory.raw"
 
 [ui]
 show_logs = true
+
+[network]
+# 默认 false。只在明确需要 Windows PDB 自动下载时设为 true。
+download_symbols = false
 ```
 
 行为说明：
 
-- 保存符号目录、导出目录、上次镜像路径和日志面板可见性。
+- 保存符号目录、导出目录、上次镜像路径、日志面板可见性和 `download_symbols` 设置。
 - 默认导出目录是 `~/vol3-tui-exports`。
+- `[network].download_symbols` 默认为 `false`；设为 `true` 才会持久允许符号联网下载。
+- 命令行 `--download-symbols` / `--no-download-symbols` 只覆盖**本次运行**，不会改写配置中的值。
+- 开启下载不会改变 Linux/macOS 的符号要求；自动下载主要只支持 Windows PDB。
 - `--symbol-dirs` 可以重复指定，一次传入多个目录时用分号分隔；它会**替换**当前配置里的额外符号目录，并在退出时记住。这些目录排在 Volatility 内置目录之前。
 - `F3` 只编辑“额外目录”；Volatility 内置目录始终保留，不能在这里删除。
 - 使用界面导出后，配置的导出目录会更新为本次导出文件所在目录，供下次默认使用。
@@ -214,7 +255,7 @@ show_logs = true
 {
   "format": "vol3-tui-table-v1",
   "metadata": {
-    "tool": "vol3-tui 0.1.0",
+    "tool": "vol3-tui 0.2.0",
     "plugin": "windows.pslist.PsList",
     "image": "/evidence/memory.raw",
     "exported_at": "2026-...",
@@ -243,8 +284,10 @@ show_logs = true
 - 镜像只用读方式打开；本工具不会写入镜像文件，也不会修改镜像所在目录，除非你明确通过配置把导出目录指向那里，或通过 F2 选择该目录中的路径。
 - 不要求 root，不申请设备或内核权限。
 - 不构造 shell 命令。插件通过 Volatility 3 Python API 执行；后台子进程由 `subprocess` 以参数列表启动同一个 Python 解释器的 `-m vol3_tui.worker`，不经过 shell。
-- 符号表只从本地读取。执行进程设置 Volatility 的离线模式，并禁用了会回退到 Microsoft Symbol Server 的 `PDBUtility.download_pdb_isf` 入口。
-- 网络下载必须在别处显式完成；`vol3-tui` 本身不提供下载按钮，也不在启动时联网。
+- 符号表默认只从本地读取。执行进程设置 Volatility 的离线模式，并禁用了会回退到 Microsoft Symbol Server 的 `PDBUtility.download_pdb_isf` 入口。
+- 只有显式传入 `--download-symbols` 或把配置 `[network].download_symbols` 设为 `true`，才会恢复 Volatility 的 PDB 下载入口并清除离线标志。下载使用 Volatility 官方路径，可能访问 Microsoft Symbol Server；目前仅 Windows PDB 自动下载有效。
+- 启动时不会因为开启下载就主动联网；只有运行插件且 Volatility 需要且本地缺失符号时才可能下载。`--download-symbols` 不持久化，配置中的开启状态会持久化。
+- 没有统一的“下载全部符号”按钮；Linux/macOS 的 ISF 仍需本地生成。切换下载模式不会修改镜像或导出目录。
 - 过滤、日志和详情显示前会清理终端控制字符，避免镜像中的恶意字符串直接驱动终端。
 - 子进程在独立会话中运行；取消会终止整个子进程组。Linux 上下文中还会设置父进程死亡信号，避免 TUI 异常退出后留下长时间运行的插件子进程。
 
@@ -268,6 +311,8 @@ python3 -m venv .venv
 - Textual 启动、插件表单、结果过滤/排序、详情、F2 UI 导出、F6 UI 取消
 - CLI 帮助/错误退出、`--symbol-dirs` 在镜像参数之前或之后的位置解析
 - 插件产生文件的导出目录隔离、不覆盖已有文件、离线 PDB 下载入口禁用
+- `--download-symbols` / `--no-download-symbols` 与配置优先级；允许下载时恢复原始 PDB 下载入口
+- 下载状态下的缺失提示会区分 Windows PDB 自动下载与 Linux/macOS 本地 ISF 要求
 
 本环境中的手工验证还包括：
 
@@ -275,9 +320,11 @@ python3 -m venv .venv
 - 通过真实子进程运行 Volatility 自带 `frameworkinfo.FrameworkInfo`，得到 438 行结果，并从界面导出 CSV
 - 通过界面运行 `linux.pslist.PsList`，确认在缺少匹配 ISF 时显示可操作提示且不崩溃
 - 在真实 tmux 会话中用 `pipx install` 安装后的 `vol3-tui` 入口启动、选择插件并退出
+- 在真实 tmux 会话中以 `--download-symbols` 启动，确认启动通知、镜像信息中的下载模式和日志都显示允许；退出后配置仍为 `download_symbols = false`（该命令行开关不持久化）
+- 分别以允许/禁止下载的 `PluginJob` 运行 `frameworkinfo.FrameworkInfo`，确认开关被传入子进程并进入对应的 Volatility 网络模式
 - `vol3-tui --help`、干净虚拟环境安装后的控制台入口检查
 
-**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。
+**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。也没有在真实 Windows 内核镜像上触发 Microsoft PDB 的下载与转换；已验证的是显式开关传递、离线/允许模式切换，以及允许时恢复 Volatility 原始 PDB 下载入口。
 
 ## 已知限制与未实现功能
 
@@ -285,7 +332,8 @@ MVP 范围与原因：
 
 - **真实镜像验收缺失**：需要用户提供镜像和符号表；仓库不附带真实内存镜像。当前自动化测试不依赖真实镜像。
 - **OS 自动识别是启发式**：Volatility 3 没有全局 OS 探测 API；本工具读取镜像前缀匹配内核字符串。压缩镜像、签名不在前缀内或混合内容可能返回未知。插件成功执行后会用插件所属 OS 确认；识别结果不应作为鉴定结论。
-- **不自动联网/不下载符号**：设计约束，不是遗漏。需要手动准备 ISF；界面会显示命令示例。
+- **自动下载需显式开启，且只支持 Windows PDB**：默认离线。可用 `--download-symbols`（仅本次）或配置 `[network].download_symbols = true`（持久）开启；没有界面按钮或下载向导弹窗，这是刻意的显式触发设计。Linux/macOS 的 ISF 仍需与 banner 匹配的本地文件，不能由当前自动流程获得。
+- **下载行为与目标目录由 Volatility 控制**：不会显示单独的下载进度/取消条；网络错误会出现在插件日志。建议用 `--symbol-dirs` 指定可写目录，否则可能写入 Volatility 找到的第一个可写符号目录。
 - **表格可视行数上限 5000**：MVP 为稳定性和响应速度保留该上限。过滤、排序、详情和导出仍处理完整结果；分页/虚拟滚动留待后续。
 - **参数表单仅覆盖顶层简单 requirement**：复杂/嵌套 requirement、SymbolTableRequirement、TranslationLayerRequirement 等由 automagic 管理，不生成表单。不是所有 Volatility CLI 选项都有 UI。
 - **符号状态是候选计数**：不解析 ISF 验证 banner/PDB GUID 是否匹配，也不展开 ZIP 内 ISF。实际匹配由 Volatility 运行时决定，这也是缺少匹配符号时仍看到“候选 ISF”的原因。
@@ -299,9 +347,33 @@ MVP 范围与原因：
 
 ## FAQ
 
+### 如何启用符号下载？
+
+默认关闭，且不会在启动时联网。临时开启：
+
+```bash
+vol3-tui /path/to/windows.raw --download-symbols --symbol-dirs ~/vol3-symbols
+```
+
+这个选项只影响本次运行，退出后不会保存。要持久开启，在配置文件中设置：
+
+```toml
+[network]
+download_symbols = true
+```
+
+需要临时强制离线时使用 `--no-download-symbols`。自动下载目前只支持 Windows PDB；Linux/macOS 仍需本地 ISF。建议用 `--symbol-dirs` 指向可写目录，以控制下载/转换文件的保存位置。
+
 ### 为什么 Windows 插件提示缺少符号，而不是自动下载？
 
-这是有意行为。`vol3-tui` 不会自动联网，且运行进程禁用了 Volatility 的自动 PDB 下载入口。请准备匹配的 PDB，按上文用 `pdbconv` 转换后放到本地符号目录，再通过 `--symbol-dirs` 或 `F3` 指定目录。
+下载默认关闭，需要显式用 `--download-symbols` 或配置开启（见上一问）。如果已经开启但仍失败，检查：
+
+- 网络能否访问 Microsoft Symbol Server；
+- 符号目录中是否有可写路径，建议显式用 `--symbol-dirs` 指定；
+- 日志是否显示 PDB 下载或转换错误；
+- 镜像是否确实是 Volatility 能识别 PDB 签名的 Windows 内核内存。
+
+也可以离线准备匹配的 PDB，用上文 `pdbconv` 转换后放到本地符号目录，再通过 `--symbol-dirs` 或 `F3` 指定目录。
 
 ### 日志里说已发现 Linux ISF，为什么插件仍提示缺少符号？
 
@@ -309,7 +381,7 @@ Linux ISF 必须与镜像 banner 逐字符一致（发行版、编译时间、�
 
 ### 为什么 MS 符号目录/Volatility 自带符号没有自动生效？
 
-`vol3-tui` 使用 Volatility 的默认搜索目录，但不会主动下载新符号。若镜像需要新的 ISF，必须由你提供。`F3` 显示的是额外目录；Volatility 安装目录和缓存目录仍然存在。
+`vol3-tui` 使用 Volatility 的默认搜索目录，但默认不会下载新符号。Windows 开启下载后，Volatility 也只有在能识别所需 PDB 且网络可用时才会获取；Linux/macOS 的自动下载不受支持，必须由你提供匹配的 ISF。`F3` 显示的是额外目录；Volatility 安装目录和缓存目录仍然存在。
 
 ### 为什么插件列表少了十多个？
 
@@ -368,7 +440,7 @@ vol3_tui/
 - 插件通过 `contexts.Context`、`automagic.available/choose_automagic`、`framework_plugins.construct_plugin` 和插件 `run()` 执行；参数写入 `plugins.<PluginClass>.<name>`。
 - 用户态插件参数只从顶层简单 `Requirement` 生成；配置名使用 Volatility 的 `path_join`。
 - 结果统一转换为 `TableData(columns, rows)`；值在服务层转成 JSON 安全标量，UI 负责显示格式。
-- 插件运行在独立子进程中。父进程使用 JSON Lines 协议接收 `progress` / `log` / `result` / `error` 事件；取消通过进程组信号完成，不使用协作式“下次回调才退出”的限制。
+- 插件运行在独立子进程中。父进程使用 JSON Lines 协议接收 `progress` / `log` / `result` / `error` 事件；取消通过进程组信号完成，不使用协作式“下次回调才退出”的限制。每次任务的显式下载开关随 payload 传给子进程，仅在子进程内按该任务设置离线或允许下载。
 - 未使用 shell 拼接；镜像和输出都通过 Python 文件 API 传递路径。
 
 ## 路线图
@@ -376,7 +448,7 @@ vol3_tui/
 - 真实样本 CI：Windows/Linux/macOS 镜像 + 匹配 ISF，覆盖成功插件验收
 - 虚拟滚动/分页、流式结果和导出进度
 - 基于 Volatility SQLite 符号缓存做 banner/PDB 精确匹配提示
-- 明确授权的符号表导入/下载流程（仍然默认不联网）
+- 下载模式的会话内切换（带二次确认）、下载进度/取消与更明确的错误分类
 - 多镜像会话、历史、参数预设、缓存
 - 更好的 OS 探测（结合 `banners` 和 layer 信息）
 - 可选主题和 Renderer 接入

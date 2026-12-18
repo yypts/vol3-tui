@@ -23,15 +23,18 @@ def build_parser() -> argparse.ArgumentParser:
         prog="vol3-tui",
         description=(
             "离线分析内存镜像的 Volatility 3 终端界面。"
-            "插件通过 Volatility Python API 调用，符号表只从本地读取。"
+            "插件通过 Volatility Python API 调用。默认强制离线，只读取本地符号；"
+            "可用 --download-symbols 显式允许 Volatility 下载其支持的符号。"
         ),
         epilog=(
             "示例:\n"
             "  vol3-tui memory.raw\n"
             "  vol3-tui memory.lime --symbol-dirs ~/symbols --symbol-dirs /data/isf\n"
-            "  vol3-tui memory.lime --symbol-dirs '~/symbols;/data/isf'\n\n"
-            "符号表: Windows 使用本地 ISF（PDB 转换结果）；Linux/macOS 使用与 "
-            "banner 精确匹配的 ISF。vol3-tui 不会自动联网下载。"
+            "  vol3-tui memory.lime --symbol-dirs '~/symbols;/data/isf'\n"
+            "  vol3-tui windows.raw --download-symbols\n\n"
+            "符号表: Windows 默认使用本地 ISF；Linux/macOS 需要与 banner 精确匹配的 ISF。"
+            "Volatility 3 的自动下载目前主要支持 Windows PDB。\n"
+            "网络默认关闭；--download-symbols 仅影响本次运行，不会写入配置。"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -55,6 +58,25 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=f"配置文件路径（默认 {default_config_path()}）",
     )
+    network_group = parser.add_mutually_exclusive_group()
+    network_group.add_argument(
+        "--download-symbols",
+        dest="download_symbols",
+        action="store_true",
+        default=None,
+        help=(
+            "显式允许本次运行联网下载 Volatility 支持的符号（主要是 Windows PDB）。"
+            "默认关闭；该选项不会写入配置。"
+        ),
+    )
+    network_group.add_argument(
+        "--no-download-symbols",
+        dest="download_symbols",
+        action="store_false",
+        default=None,
+        help="本次运行强制离线，即使配置中开启了 [network].download_symbols。",
+    )
+    parser.set_defaults(download_symbols=None)
     parser.add_argument(
         "--version",
         action="version",
@@ -70,6 +92,10 @@ def _split_symbol_args(values: list[str] | None) -> list[str]:
     for value in values:
         entries.extend(part for part in value.split(";") if part.strip())
     return entries
+
+
+def _resolve_download_symbols(configured: bool, override: bool | None) -> bool:
+    return bool(configured) if override is None else bool(override)
 
 
 def _validate_image(parser: argparse.ArgumentParser, raw: str) -> Path:
@@ -118,6 +144,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     config.last_image = str(image_path)
     config.export_dir = str(config.export_dir or "~/vol3-tui-exports")
+    download_symbols = _resolve_download_symbols(
+        config.download_symbols, args.download_symbols
+    )
 
     # Defer importing Textual/Volatility until the CLI has validated its input so
     # that --help and --version stay fast.
@@ -136,6 +165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config=config,
         config_path=config_path,
         startup_warnings=warnings,
+        download_symbols=download_symbols,
     )
     app.run()
     return 0
