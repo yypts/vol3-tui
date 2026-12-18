@@ -14,6 +14,7 @@ from ..volatility_service import TableData, format_cell
 
 MAX_VISIBLE_ROWS = 5000
 MAX_CELL_CHARACTERS = 300
+MAX_CELL_LINES = 6
 
 
 class ResultsPanel(Vertical):
@@ -43,6 +44,7 @@ class ResultsPanel(Vertical):
         self._sort_reverse = False
         self._filtered_rows: list[tuple[int, list[Any]]] = []
         self._displayed_rows: list[tuple[int, list[Any]]] = []
+        self._highlighted_row: int | None = None
 
     def compose(self):
         with Horizontal(id="results-toolbar"):
@@ -53,7 +55,7 @@ class ResultsPanel(Vertical):
                 disabled=True,
             )
             yield Static("等待运行插件", id="result-count")
-        yield DataTable(id="results-table", zebra_stripes=True, cursor_type="row")
+        yield DataTable(id="results-table", zebra_stripes=True, cursor_type="cell")
 
     @property
     def table(self) -> TableData | None:
@@ -87,6 +89,7 @@ class ResultsPanel(Vertical):
         self._sort_reverse = False
         self._filtered_rows = []
         self._displayed_rows = []
+        self._highlighted_row = None
         self.query_one("#result-filter", Input).disabled = True
         self.query_one("#result-filter", Input).value = ""
         self.query_one("#results-title", Static).update("结果")
@@ -102,6 +105,7 @@ class ResultsPanel(Vertical):
         self._sort_reverse = False
         self._filtered_rows = []
         self._displayed_rows = []
+        self._highlighted_row = None
         filter_input = self.query_one("#result-filter", Input)
         filter_input.disabled = False
         filter_input.value = ""
@@ -140,14 +144,18 @@ class ResultsPanel(Vertical):
             reverse=self._sort_reverse,
         )
 
-    def _highlight(self, text: str, query: str) -> Text | str:
+    def _highlight(self, text: str, query: str) -> Text:
+        # Always return a Text object: DataTable parses bare strings as Rich
+        # markup, which would corrupt literal "[" / "]" bytes in hexdumps.
+        result = Text(no_wrap=True)
         if not query:
-            return text
+            result.append(text)
+            return result
         lowered = text.lower()
         needle = query.lower()
         if not needle:
-            return text
-        result = Text()
+            result.append(text)
+            return result
         cursor = 0
         length = len(needle)
         while True:
@@ -156,15 +164,55 @@ class ResultsPanel(Vertical):
                 result.append(text[cursor:])
                 break
             result.append(text[cursor:index])
-            result.append(text[index : index + length], style="bold black on #ffd166")
+            result.append(
+                text[index : index + length], style="bold black on #ffd166"
+            )
             cursor = index + length
-        if not result.plain:
-            return text
         return result
+
+    def _table_cell_text(self, value: Any) -> str:
+        text = format_cell(value, max_length=MAX_CELL_CHARACTERS, multiline=True)
+        lines = text.split("\n")
+        if len(lines) > MAX_CELL_LINES:
+            text = "\n".join(lines[:MAX_CELL_LINES]) + "…"
+        return text
+
+    def copy_current_cell(self) -> tuple[str, str] | None:
+        """Return (column name, full text) for the selected table cell."""
+
+        if self._table is None or not self._displayed_rows:
+            return None
+        table_widget = self.query_one(DataTable)
+        coordinate = table_widget.cursor_coordinate
+        row_index = coordinate.row
+        column_index = coordinate.column
+        if not 0 <= row_index < len(self._displayed_rows):
+            return None
+        if not 0 <= column_index < len(self._table.columns):
+            return None
+        row = self._displayed_rows[row_index][1]
+        if column_index >= len(row):
+            return None
+        return (
+            self._table.columns[column_index],
+            format_cell(row[column_index], multiline=True),
+        )
+
+    def _publish_highlighted_row(self, row_index: int) -> None:
+        if self._table is None or row_index == self._highlighted_row:
+            return
+        if not 0 <= row_index < len(self._displayed_rows):
+            return
+        source_index, row = self._displayed_rows[row_index]
+        self._highlighted_row = row_index
+        self.post_message(
+            self.RowChanged(self._table.columns, row, row_number=source_index + 1)
+        )
 
     def _render_view(self) -> None:
         table_widget = self.query_one(DataTable)
         count_widget = self.query_one("#result-count", Static)
+        self._highlighted_row = None
 
         if self._table is None or not self._table.columns:
             self._filtered_rows = []
@@ -181,30 +229,28 @@ class ResultsPanel(Vertical):
         self._displayed_rows = filtered[:MAX_VISIBLE_ROWS]
 
         table_widget.clear(columns=True)
-        headers = []
+        headers: list[Text] = []
         for index, column in enumerate(self._table.columns):
             header = format_cell(column)
             if self._sort_column == index:
                 header += " ▼" if self._sort_reverse else " ▲"
-            headers.append(header)
+            headers.append(Text(header, no_wrap=True))
         table_widget.add_columns(*headers)
 
-        rendered_rows = []
+        rendered_rows: list[tuple[list[Text], int]] = []
         for _source_index, row in self._displayed_rows:
-            cells = []
+            cells: list[Text] = []
+            height = 1
             for value in row:
-                text = format_cell(value, max_length=MAX_CELL_CHARACTERS)
+                text = self._table_cell_text(value)
+                height = max(height, text.count("\n") + 1)
                 cells.append(self._highlight(text, self._query))
-            rendered_rows.append(cells)
+            rendered_rows.append((cells, height))
         if rendered_rows:
-            table_widget.add_rows(rendered_rows)
+            for cells, height in rendered_rows:
+                table_widget.add_row(*cells, height=height)
             table_widget.move_cursor(row=0, column=0, animate=False)
-            first_index, first_row = self._displayed_rows[0]
-            self.post_message(
-                self.RowChanged(
-                    self._table.columns, first_row, row_number=first_index + 1
-                )
-            )
+            self._publish_highlighted_row(0)
         else:
             self.post_message(self.RowCleared())
 
@@ -242,14 +288,13 @@ class ResultsPanel(Vertical):
     def _handle_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if event.data_table.id != "results-table" or self._table is None:
             return
-        row_index = event.cursor_row
-        if 0 <= row_index < len(self._displayed_rows):
-            source_index, row = self._displayed_rows[row_index]
-            self.post_message(
-                self.RowChanged(
-                    self._table.columns, row, row_number=source_index + 1
-                )
-            )
+        self._publish_highlighted_row(event.cursor_row)
+
+    @on(DataTable.CellHighlighted)
+    def _handle_cell_highlighted(self, event: DataTable.CellHighlighted) -> None:
+        if event.data_table.id != "results-table" or self._table is None:
+            return
+        self._publish_highlighted_row(event.coordinate.row)
 
     def table_for_export(self, filtered_only: bool) -> TableData:
         """Return filtered rows (sorted), or all rows (also sorted if active)."""

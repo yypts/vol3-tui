@@ -7,6 +7,7 @@ import sys
 import pytest
 from rich.text import Text
 from textual.widgets import DataTable, Input, Select, TabbedContent
+from volatility3.framework.renderers import format_hints
 
 from vol3_tui.app import Vol3TuiApp
 from vol3_tui.config import AppConfig
@@ -124,6 +125,11 @@ async def test_app_bootstraps_form_filter_sort_export_and_details(
         assert "PID" in rendered
         assert "gamma" in rendered
 
+        table_widget.focus()
+        await pilot.press("down")
+        await pilot.pause(0.2)
+        assert "beta" in str(body.render())
+
         # F2 opens the export dialog; accepting the default path writes a file.
         await pilot.press("f2")
         await pilot.pause(0.3)
@@ -135,6 +141,68 @@ async def test_app_bootstraps_form_filter_sort_export_and_details(
         lines = exported[0].read_text(encoding="utf-8").splitlines()
         assert lines[0] == "PID,Name,Note"
         assert len(lines) == 4
+
+
+@pytest.mark.asyncio
+async def test_hexdump_ascii_rows_and_cell_copy(tmp_path, synthetic_image):
+    app = Vol3TuiApp(
+        image_path=synthetic_image,
+        config=AppConfig(symbol_dirs=[]),
+        config_path=tmp_path / "config.toml",
+    )
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _wait_for_bootstrap(app, pilot)
+        panel = app.query_one("#results-panel", ResultsPanel)
+        table = TableData.from_rows(
+            ["PID", "Secret"],
+            [[7, format_hints.HexBytes(bytes(range(0x30, 0x80)))]],
+        )
+        panel.set_table(table, title="结果 · hexdump")
+        app.current_table = table
+        app._update_controls()
+        await pilot.pause(0.2)
+
+        assert app.query_one("#results-table", DataTable).cursor_type == "cell"
+        table_widget = app.query_one("#results-table", DataTable)
+        row_key = next(iter(table_widget.rows))
+        # 80 bytes at 16 per row would be 5 lines; the table shows 4 + "…".
+        assert table_widget.get_row_height(row_key) == 4
+        for _ in range(40):
+            details = str(app.query_one("#details-body").render())
+            if "0123456789:;<=>?" in details:
+                break
+            await pilot.pause(0.05)
+        assert "0123456789:;<=>?" in details
+        assert "@ABCDEFGHIJKLMNO" in details
+        assert "pqrstuvwxyz{|}~." in details
+        svg = app.export_screenshot()
+        assert "0123456789" in svg
+        assert "ABCDEFGHIJKLMNO" in svg
+
+        table_widget.focus()
+        table_widget.move_cursor(row=0, column=1, animate=False)
+        await pilot.press("f4")
+        await pilot.pause(0.2)
+        assert app._clipboard.startswith("30 31 32 33")  # type: ignore[attr-defined]
+        assert "0123456789:;<=>?" in app._clipboard  # type: ignore[attr-defined]
+        assert "pqrstuvwxyz{|}~." in app._clipboard  # type: ignore[attr-defined]
+        # The copied value is the full 5-line dump, not the 4-line table preview.
+        assert app._clipboard.count("\n") == 4  # type: ignore[attr-defined]
+
+        table_widget.move_cursor(row=0, column=0, animate=False)
+        await pilot.press("ctrl+c")
+        await pilot.pause(0.2)
+        assert app._clipboard == "7"  # type: ignore[attr-defined]
+
+        # Literal brackets in headers/cells must not be parsed as Rich markup.
+        markup_table = TableData.from_rows(
+            ["[red]Header"], [["[bold]literal"]]
+        )
+        panel.set_table(markup_table, title="结果 · markup")
+        await pilot.pause(0.2)
+        table_widget = app.query_one("#results-table", DataTable)
+        assert table_widget.get_row_at(0)[0].plain == "[bold]literal"
+        assert table_widget.ordered_columns[0].label.plain == "[red]Header"
 
 
 @pytest.mark.asyncio
@@ -178,3 +246,15 @@ async def test_app_cancel_button_terminates_running_job(
         assert app.current_job is None
         lines = app.query_one("#log-panel").lines
         assert any("已取消" in (line.text if hasattr(line, "text") else str(line)) for line in lines)
+
+        # Ctrl+C still cancels a running job; when idle it copies a result cell.
+        app._start_plugin(fake_plugin, {})
+        await pilot.pause(0.4)
+        assert app.job_running is True
+        await pilot.press("ctrl+c")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if not app.job_running:
+                break
+        assert app.job_running is False
+        assert app.current_job is None

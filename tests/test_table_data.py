@@ -67,12 +67,27 @@ def test_normalization_handles_common_volatility_value_wrappers():
     assert normalize_value(123) == 123
     assert normalize_value(format_hints.Hex(0xAB)) == "0xab"
     assert normalize_value(format_hints.Bin(5)) == "0b101"
-    assert normalize_value(format_hints.HexBytes(b"ABC")) == "0x414243"
+    hex_bytes = normalize_value(format_hints.HexBytes(b"ABC"))
+    assert hex_bytes.startswith("41 42 43")
+    assert hex_bytes.endswith("ABC")
     assert normalize_value(b"plain text") == "plain text"
     assert normalize_value(b"\x00\xff") == "0x00ff"
     assert normalize_value(NotAvailableValue()) == "N/A"
     disassembly = normalize_value(Disassembly(b"\x90\x90", architecture="intel64"))
     assert disassembly.startswith("intel64:")
+
+
+def test_hexbytes_are_rendered_with_ascii_translation():
+    payload = b"ABC\x00DEF" + b"\xff" * 9
+    rendered = normalize_value(format_hints.HexBytes(payload))
+    assert rendered.startswith("41 42 43 00 44 45 46 ff ff ff ff ff ff ff ff ff ")
+    assert rendered[48:] == "ABC.DEF........."
+
+    multi = normalize_value(format_hints.HexBytes(bytes(range(0x30, 0x50))))
+    lines = multi.splitlines()
+    assert len(lines) == 2
+    assert lines[0][48:] == "0123456789:;<=>?"
+    assert lines[1][48:] == "@ABCDEFGHIJKLMNO"
 
 
 def test_duplicate_column_names_are_made_unique():
@@ -92,11 +107,21 @@ def test_table_filter_returns_independent_columns_and_rows():
 
 def test_cell_text_is_safe_and_can_be_truncated():
     assert format_cell("line1\nline2\tend") == "line1 line2 end"
+    assert format_cell("line1\nline2", multiline=True) == "line1\nline2"
+    assert format_cell("line1\r\nline2", multiline=True) == "line1\nline2"
     assert format_cell("bad\x00\x1b[31m") == "bad[31m"
     assert format_cell(True) == "True"
     assert format_cell(None) == ""
     assert format_cell("abcdef", max_length=5) == "abcd…"
     assert format_cell("abcdef", max_length=4) == "abc…"
+
+
+def test_multiline_cell_truncation_keeps_complete_lines():
+    value = "aaaaaaaaaa\nbbbbbbbbbb\ncccccccccc"
+    assert (
+        format_cell(value, max_length=23, multiline=True)
+        == "aaaaaaaaaa\nbbbbbbbbbb…"
+    )
 
 
 def test_empty_table():

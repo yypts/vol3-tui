@@ -4,12 +4,12 @@
 
 - 只读打开镜像，不需要 root
 - 插件发现、参数表单、后台执行、进度与取消
-- 结果表格支持列排序、全字段过滤/高亮、行详情、CSV/JSON 导出
+- 结果表格支持列排序、全字段过滤/高亮、十六进制+ASCII、单元格复制、行详情、CSV/JSON 导出
 - 自动探测 OS 类型，提示/管理本地 ISF 符号表
 - 默认离线；可用 `--download-symbols` 显式允许联网下载 Volatility 支持的符号
 - 默认只使用本地符号目录，缺失时给出可操作提示
 
-当前版本 `0.2.0`，面向 Linux。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 开发与测试。
+当前版本 `0.2.1`，面向 Linux。已用 Python 3.13.5、Volatility 3 2.28.2、Textual 8.2.8 开发与测试。
 
 > 需要真实镜像验收 Windows/Linux 常用插件的用户，请提供镜像和对应符号表；本仓库没有附带真实内存镜像或完整的操作系统符号表。验证范围见[测试与验证](#测试与验证)。
 
@@ -67,7 +67,7 @@ vol3-tui /path/to/windows.raw --download-symbols --symbol-dirs ~/vol3-symbols
 1. 等待左侧加载插件（约 2 秒，取决于环境）。
 2. 在“快捷”或“全部”标签中选择插件。`全部` 标签支持按名称/描述过滤和按分类过滤。
 3. 按 `F5` 打开参数表单并运行；`F6` 取消。
-4. 点击结果表头排序，`Ctrl+F` 聚焦结果过滤框；输入文本即时过滤并高亮。
+4. 点击结果表头排序，`Ctrl+F` 聚焦结果过滤框；输入文本即时过滤并高亮。用方向键或鼠标选择单元格，`F4` 复制完整字段。
 5. `F2` 导出；默认导出一个新的时间戳文件名，已有文件需要再次确认才会覆盖。
 
 镜像格式是通过文件签名给出提示，实际解析由 Volatility 3 的 layer stacker 完成，支持 raw/dd、LiME、AVML、ELF core、Windows crash dump 等 Volatility 能处理的格式。UI 还可能把 gzip/xz 头识别为压缩容器；这不代表 Volatility 一定能自动解开它。
@@ -95,16 +95,18 @@ vol3-tui /path/to/windows.raw
 | --- | --- |
 | `F5` | 打开当前插件参数表单并运行 |
 | `F6` | 取消正在运行的插件任务（终止子进程） |
+| `F4` | 复制当前选中的结果单元格（完整值） |
 | `F2` | 导出当前结果 |
 | `Ctrl+F` | 聚焦结果过滤框 |
 | `F1` | 帮助 |
 | `F3` | 管理额外符号目录 |
 | `Ctrl+L` | 显示/隐藏日志面板（会记住） |
 | `Ctrl+Q` | 退出；运行中的任务会被终止 |
-| `↑` / `↓` | 在结果表格中移动行，详情随光标更新 |
+| `Ctrl+C` | 任务运行时取消；空闲时复制当前选中单元格 |
+| `↑` / `↓` / `←` / `→` | 在结果表格中选择行和单元格，详情随行更新 |
 | `Esc` | 关闭对话框或取消表单 |
 
-也可以在结果表格上点击列标题排序。切换排序不会丢弃过滤条件。`Ctrl+C` 也会尝试取消当前任务，但推荐使用界面上明确标出的 `F6`。
+也可以在结果表格上点击列标题排序。切换排序不会丢弃过滤条件。复制使用终端 **OSC 52** 写入剪贴板：需要终端支持；在 tmux 中可能还需要 `set -g set-clipboard on`。如果复制后没有效果，使用 `F2` 导出到文件。
 
 ## 界面说明
 
@@ -112,7 +114,8 @@ vol3-tui /path/to/windows.raw
 - **快捷插件**：按识别到的 OS 列出常用入口，例如 `windows.pslist`、`windows.pstree`、`windows.netscan`、`windows.cmdline`、`linux.pslist`、`linux.bash`、`linux.sockstat`。OS 未知时列出全部快捷入口；任意插件的完整列表始终在“全部”标签中。
 - **全部插件**：按名称/描述搜索，按功能分类过滤，例如“Windows / 进程”“Linux / 网络”“Windows / 凭据与安全”。未加载的插件通常是缺少可选依赖，日志会说明。
 - **参数表单**：根据插件 requirement 自动生成；支持布尔开关、文本、整数、下拉选项、逗号分隔列表。必填项没有默认值时不能为空。复杂、嵌套、符号表/翻译层等内部 requirement 不显示，由 Volatility automagic 负责满足。
-- **结果**：单元格已转换为适合终端和 JSON 的形态，例如 Hex 显示为 `0x...`、bytes 显示为文本或十六进制、缺失值显示为 `N/A` 或 `-`。表格一次最多渲染前 5000 行，但过滤、排序、详情和导出基于完整结果。
+- **结果**：单元格已转换为适合终端和 JSON 的形态，例如 Hex 显示为 `0x...`、bytes 显示为文本或十六进制、缺失值显示为 `N/A` 或 `-`。`HexBytes` 字段按每行 16 字节显示十六进制，并在右侧显示 ASCII（不可打印字节为 `.`）；例如 LSADump 的 Secret 会呈现为类似 Volatility 2 的十六进制+ASCII 形式。表格内长单元格最多显示 300 字符 / 6 行并带省略号，详情和 `F4` 复制使用完整值。表格一次最多渲染前 5000 行，但过滤、排序、详情和导出基于完整结果。
+- **复制**：用方向键或鼠标选择结果表格中的单元格，按 `F4` 复制完整值；没有任务运行时 `Ctrl+C` 也可以复制。有任务运行时 `Ctrl+C` 仍用于取消任务。
 - **详情**：下方显示当前行的完整字段，Field 名和值均来自 plugin 的 TreeGrid。
 - **日志**：显示任务状态、插件日志、错误与符号表提示；过长内容可滚动。
 - **进度**：显示插件 progress callback 的百分比与描述。进度 callback 由 Volatility 插件决定频率。
@@ -255,7 +258,7 @@ download_symbols = false
 {
   "format": "vol3-tui-table-v1",
   "metadata": {
-    "tool": "vol3-tui 0.2.0",
+    "tool": "vol3-tui 0.2.1",
     "plugin": "windows.pslist.PsList",
     "image": "/evidence/memory.raw",
     "exported_at": "2026-...",
@@ -308,7 +311,8 @@ python3 -m venv .venv
 - CSV/JSON 内容、原子写入、覆盖保护、默认文件名
 - OS 启发式探测、镜像格式识别、符号目录解析、缺失提示
 - 子进程 worker 的进度/日志/结果/错误协议、异常退出处理、真实取消
-- Textual 启动、插件表单、结果过滤/排序、详情、F2 UI 导出、F6 UI 取消
+- Textual 启动、插件表单、结果过滤/排序、详情、HexBytes 十六进制+ASCII 行、可变行高、单元格选择、F4/Ctrl+C 复制、F2 UI 导出、F6 UI 取消
+- 结果表格中的字面 `[`、`]` 不被当作 Rich markup 解析；复制始终保留完整字段
 - CLI 帮助/错误退出、`--symbol-dirs` 在镜像参数之前或之后的位置解析
 - 插件产生文件的导出目录隔离、不覆盖已有文件、离线 PDB 下载入口禁用
 - `--download-symbols` / `--no-download-symbols` 与配置优先级；允许下载时恢复原始 PDB 下载入口
@@ -319,12 +323,13 @@ python3 -m venv .venv
 - 用 `1 MiB` 合成镜像启动真实 TUI，识别为 Linux 并加载 181 个插件
 - 通过真实子进程运行 Volatility 自带 `frameworkinfo.FrameworkInfo`，得到 438 行结果，并从界面导出 CSV
 - 通过界面运行 `linux.pslist.PsList`，确认在缺少匹配 ISF 时显示可操作提示且不崩溃
+- 用合成 HexBytes 结果在真实 tmux 中核对 hex+ASCII 行布局、表格行高和 F4 复制通知，并确认复制内容包含表格中因行数上限未显示的后几行
 - 在真实 tmux 会话中用 `pipx install` 安装后的 `vol3-tui` 入口启动、选择插件并退出
 - 在真实 tmux 会话中以 `--download-symbols` 启动，确认启动通知、镜像信息中的下载模式和日志都显示允许；退出后配置仍为 `download_symbols = false`（该命令行开关不持久化）
 - 分别以允许/禁止下载的 `PluginJob` 运行 `frameworkinfo.FrameworkInfo`，确认开关被传入子进程并进入对应的 Volatility 网络模式
 - `vol3-tui --help`、干净虚拟环境安装后的控制台入口检查
 
-**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。也没有在真实 Windows 内核镜像上触发 Microsoft PDB 的下载与转换；已验证的是显式开关传递、离线/允许模式切换，以及允许时恢复 Volatility 原始 PDB 下载入口。
+**没有完成真实 Windows/Linux 内存镜像的成功插件验收**：当前环境没有用户镜像和匹配的 OS 符号表。Windows/Linux 常用插件是否成功取决于真实镜像和 ISF；请不要把合成镜像上的结果当作真实系统结论。`frameworkinfo` 的成功只验证了服务层、子进程协议和界面链路，不验证具体 OS 插件的语义。也没有在真实 Windows 内核镜像上触发 Microsoft PDB 的下载与转换，也没有在真实 Windows 镜像上运行 LSADump；已验证的是显式开关传递、离线/允许模式切换、允许时恢复 Volatility 原始 PDB 下载入口、LSADump 插件加载，以及用合成 HexBytes 数据验证十六进制+ASCII 渲染和复制。实际 `lsadump` 的凭据语义仍取决于真实镜像、符号表和 `pycryptodome`。
 
 ## 已知限制与未实现功能
 

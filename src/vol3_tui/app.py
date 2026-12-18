@@ -290,10 +290,11 @@ class Vol3TuiApp(App[None]):
         Binding("f6", "cancel_plugin", "取消", show=True),
         Binding("ctrl+f", "focus_filter", "过滤", show=True, priority=True),
         Binding("f2", "export_results", "导出", show=True),
+        Binding("f4", "copy_cell", "复制", show=True),
         Binding("f1", "show_help", "帮助", show=True),
         Binding("f3", "edit_symbol_dirs", "符号目录", show=True),
         Binding("ctrl+l", "toggle_logs", "日志", show=False, priority=True),
-        Binding("ctrl+c", "cancel_plugin", "取消运行", show=False),
+        Binding("ctrl+c", "cancel_or_copy_cell", "取消/复制", show=False),
         Binding("ctrl+q", "quit", "退出", show=True),
     ]
 
@@ -970,6 +971,50 @@ class Vol3TuiApp(App[None]):
         self.query_one("#progress-panel", ProgressPanel).set_message("正在取消，终止子进程…")
         job.cancel()
         self._update_controls()
+
+    def action_copy_cell(self) -> None:
+        if not self._action_guard():
+            return
+        if self.job_running:
+            self._notify(
+                "插件正在运行；请等待完成或取消后再复制。",
+                title="复制",
+                severity="warning",
+            )
+            return
+        if self.current_table is None:
+            self._notify("没有可复制的结果；请先运行插件。", title="复制", severity="warning")
+            return
+        panel = self.query_one("#results-panel", ResultsPanel)
+        copied = panel.copy_current_cell()
+        if copied is None:
+            self._notify(
+                "请先在结果表格中选择一个单元格。",
+                title="复制",
+                severity="warning",
+            )
+            return
+        field, text = copied
+        try:
+            self.copy_to_clipboard(text)
+        except Exception as exc:
+            self._log("warning", f"复制字段 {field} 失败: {exc}")
+            self._notify("写入剪贴板失败。", title="复制失败", severity="error")
+            return
+        preview = text.replace("\n", " ⏎ ")
+        if len(preview) > 60:
+            preview = preview[:59] + "…"
+        message = f"已复制 {field}"
+        message += f": {preview}" if preview else "（空值）"
+        self._notify(message, title="复制", severity="information")
+
+    def action_cancel_or_copy_cell(self) -> None:
+        if self._modal_open():
+            return
+        if self.job_running and self.current_job is not None:
+            self.action_cancel_plugin()
+            return
+        self.action_copy_cell()
 
     def action_focus_filter(self) -> None:
         if not self._action_guard():

@@ -152,6 +152,28 @@ def _bytes_to_text(value: bytes) -> str:
     return "0x" + value.hex()
 
 
+def _hexdump_text(value: bytes, width: int = 16) -> str:
+    """Render bytes as hexdump rows with an ASCII translation on the right.
+
+    This mirrors Volatility's HexBytes text renderer: each 16-byte row shows
+    the hex bytes, followed by printable ASCII and dots for other bytes. The
+    right-hand ASCII part is what makes dumps such as lsadump readable.
+    """
+
+    if not value:
+        return ""
+    lines: list[str] = []
+    hex_width = width * 3 - 1
+    for offset in range(0, len(value), width):
+        chunk = value[offset : offset + width]
+        hex_part = " ".join(f"{byte:02x}" for byte in chunk)
+        ascii_part = "".join(
+            chr(byte) if 0x20 <= byte <= 0x7E else "." for byte in chunk
+        )
+        lines.append(f"{hex_part:<{hex_width}} {ascii_part}")
+    return "\n".join(lines)
+
+
 def _hex_text(value: int) -> str:
     if value < 0:
         return f"-0x{-value:x}"
@@ -173,7 +195,7 @@ def normalize_value(value: Any) -> Any:
         if isinstance(value, BaseAbsentValue):
             return str(value)
         if isinstance(value, format_hints.HexBytes):
-            return "0x" + bytes(value).hex()
+            return _hexdump_text(bytes(value))
         if isinstance(value, (bytes, bytearray, memoryview)):
             return _bytes_to_text(bytes(value))
         if isinstance(value, format_hints.Hex):
@@ -198,11 +220,15 @@ def normalize_value(value: Any) -> Any:
             return "<unprintable>"
 
 
-def _sanitize_text(text: str) -> str:
+def _sanitize_text(text: str, *, preserve_newlines: bool = False) -> str:
+    if preserve_newlines:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
     for character in text:
         codepoint = ord(character)
-        if character in "\r\n\t":
+        if character == "\n" and preserve_newlines:
+            out.append("\n")
+        elif character in "\r\n\t":
             out.append(" ")
         elif codepoint < 32 or codepoint == 127:
             continue
@@ -211,7 +237,35 @@ def _sanitize_text(text: str) -> str:
     return "".join(out)
 
 
-def format_cell(value: Any, *, max_length: int | None = None) -> str:
+def _truncate_cell(text: str, max_length: int, *, multiline: bool) -> str:
+    if max_length <= 0:
+        return ""
+    if max_length <= 1:
+        return text[:max_length]
+    if len(text) <= max_length:
+        return text
+    if multiline and "\n" in text:
+        # Keep complete lines so a hexdump never loses the ASCII side halfway
+        # through a row; details and cell copy still get the full value.
+        kept: list[str] = []
+        used = 0
+        for line in text.split("\n"):
+            candidate = used + (1 if kept else 0) + len(line)
+            if candidate + 1 > max_length:
+                break
+            kept.append(line)
+            used = candidate
+        if kept:
+            return "\n".join(kept) + "…"
+    return text[: max_length - 1] + "…"
+
+
+def format_cell(
+    value: Any,
+    *,
+    max_length: int | None = None,
+    multiline: bool = False,
+) -> str:
     """Render a stored cell for a terminal without control-character injection."""
 
     if value is None:
@@ -220,11 +274,9 @@ def format_cell(value: Any, *, max_length: int | None = None) -> str:
         text = "True" if value else "False"
     else:
         text = str(value)
-    text = _sanitize_text(text)
-    if max_length is not None and len(text) > max_length:
-        if max_length <= 1:
-            return text[:max_length]
-        return text[: max_length - 1] + "…"
+    text = _sanitize_text(text, preserve_newlines=multiline)
+    if max_length is not None:
+        text = _truncate_cell(text, max_length, multiline=multiline)
     return text
 
 

@@ -42,7 +42,7 @@ class DetailsPanel(VerticalScroll):
         body = Text()
         for column, value in zip(columns, row):
             body.append(f"{column}\n", style="bold cyan")
-            body.append(f"{format_cell(value)}\n\n")
+            body.append(f"{format_cell(value, multiline=True)}\n\n")
         if not columns:
             body.append("此行没有可显示的字段。")
         self.query_one("#details-body", Static).update(body)
