@@ -85,7 +85,8 @@ class ExportScreen(ModalScreen[ExportRequest | None]):
                     classes="dialog-note",
                 )
             yield Static(
-                "路径由你确认后才会写入；已有文件需要再次点击“导出”才会覆盖。",
+                "路径由你确认后才会写入；已有文件需要再次点击“导出”才会覆盖。"
+                " 导出开始在后台写入并显示进度，可取消。",
                 classes="dialog-note",
             )
             yield Static("", id="export-message", classes="form-error", markup=False)
@@ -94,6 +95,9 @@ class ExportScreen(ModalScreen[ExportRequest | None]):
                 yield Button("取消", id="export-cancel")
 
     def on_mount(self) -> None:
+        self.call_after_refresh(self._focus_initial)
+
+    def _focus_initial(self) -> None:
         try:
             self.query_one("#export-path", Input).focus()
         except Exception:

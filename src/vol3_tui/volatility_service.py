@@ -89,10 +89,40 @@ class TableData:
         return len(self.rows)
 
     @classmethod
-    def from_rows(cls, columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> "TableData":
+    def from_rows(
+        cls,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[Any]],
+        *,
+        hexdump_columns: Iterable[int] = (),
+    ) -> "TableData":
+        """Normalize rows and split HexBytes columns into hex/ASCII columns.
+
+        ``hexdump_columns`` can force columns whose values are raw bytes or
+        strings known to represent byte data.  Columns containing
+        ``format_hints.HexBytes`` values are detected automatically.
+        """
+
         unique_columns = _unique_columns([str(column) for column in columns])
+        raw_rows = [list(row) for row in rows]
+        expanded = {
+            int(index)
+            for index in hexdump_columns
+            if 0 <= int(index) < len(unique_columns)
+        }
+        for index in range(len(unique_columns)):
+            if index in expanded:
+                continue
+            if any(
+                index < len(row)
+                and isinstance(row[index], format_hints.HexBytes)
+                for row in raw_rows
+            ):
+                expanded.add(index)
+        if expanded:
+            return _expanded_table(unique_columns, raw_rows, expanded)
         converted = [
-            [normalize_value(value) for value in row] for row in rows
+            [normalize_value(value) for value in row] for row in raw_rows
         ]
         return cls(columns=unique_columns, rows=converted)
 
@@ -101,13 +131,32 @@ class TableData:
         """Populate a Volatility TreeGrid and flatten its nodes into rows."""
 
         columns = _unique_columns([column.name for column in grid.columns])
-        rows: list[list[Any]] = []
+        raw_rows: list[list[Any]] = []
 
         def visitor(node: interfaces.renderers.TreeNode, accumulator: Any) -> Any:
-            rows.append([normalize_value(value) for value in node.values])
+            raw_rows.append(list(node.values))
             return accumulator
 
         grid.populate(visitor, None)
+        expanded = {
+            index
+            for index, column in enumerate(grid.columns)
+            if getattr(column, "type", None) is format_hints.HexBytes
+        }
+        for index in range(len(columns)):
+            if index in expanded:
+                continue
+            if any(
+                index < len(row)
+                and isinstance(row[index], format_hints.HexBytes)
+                for row in raw_rows
+            ):
+                expanded.add(index)
+        if expanded:
+            return _expanded_table(columns, raw_rows, expanded)
+        rows = [
+            [normalize_value(value) for value in row] for row in raw_rows
+        ]
         return cls(columns=columns, rows=rows)
 
     @classmethod
@@ -140,6 +189,52 @@ def _unique_columns(columns: Sequence[str]) -> list[str]:
     return result
 
 
+def _hexdump_cell_parts(value: Any) -> tuple[str, str]:
+    """Split one cell value from a forced/detected hexdump column."""
+
+    try:
+        if isinstance(value, (format_hints.HexBytes, bytes, bytearray, memoryview)):
+            return _hexdump_parts(bytes(value))
+        if isinstance(value, BaseAbsentValue):
+            return normalize_value(value), ""
+        return normalize_value(value), ""
+    except Exception:
+        try:
+            return str(value), ""
+        except Exception:
+            return "<unprintable>", ""
+
+
+def _expanded_table(
+    columns: Sequence[str],
+    rows: Sequence[Sequence[Any]],
+    hexdump_columns: Iterable[int],
+) -> TableData:
+    """Replace selected columns with separate ``(hex)`` and ``(ASCII)`` columns."""
+
+    indices = set(hexdump_columns)
+    expanded_columns: list[str] = []
+    for index, column in enumerate(columns):
+        if index in indices:
+            expanded_columns.extend((f"{column} (hex)", f"{column} (ASCII)"))
+        else:
+            expanded_columns.append(column)
+    expanded_columns = _unique_columns(expanded_columns)
+
+    expanded_rows: list[list[Any]] = []
+    for raw_row in rows:
+        expanded_row: list[Any] = []
+        for index in range(len(columns)):
+            value = raw_row[index] if index < len(raw_row) else None
+            if index in indices:
+                hex_text, ascii_text = _hexdump_cell_parts(value)
+                expanded_row.extend((hex_text, ascii_text))
+            else:
+                expanded_row.append(normalize_value(value))
+        expanded_rows.append(expanded_row)
+    return TableData(columns=expanded_columns, rows=expanded_rows)
+
+
 def _bytes_to_text(value: bytes) -> str:
     if not value:
         return ""
@@ -152,26 +247,42 @@ def _bytes_to_text(value: bytes) -> str:
     return "0x" + value.hex()
 
 
-def _hexdump_text(value: bytes, width: int = 16) -> str:
-    """Render bytes as hexdump rows with an ASCII translation on the right.
-
-    This mirrors Volatility's HexBytes text renderer: each 16-byte row shows
-    the hex bytes, followed by printable ASCII and dots for other bytes. The
-    right-hand ASCII part is what makes dumps such as lsadump readable.
-    """
+def _hexdump_parts(value: bytes, width: int = 16) -> tuple[str, str]:
+    """Return aligned multi-line hex and ASCII renderings for bytes."""
 
     if not value:
-        return ""
-    lines: list[str] = []
-    hex_width = width * 3 - 1
+        return "", ""
+    hex_lines: list[str] = []
+    ascii_lines: list[str] = []
     for offset in range(0, len(value), width):
         chunk = value[offset : offset + width]
-        hex_part = " ".join(f"{byte:02x}" for byte in chunk)
-        ascii_part = "".join(
-            chr(byte) if 0x20 <= byte <= 0x7E else "." for byte in chunk
+        hex_lines.append(" ".join(f"{byte:02x}" for byte in chunk))
+        ascii_lines.append(
+            "".join(
+                chr(byte) if 0x20 <= byte <= 0x7E else "." for byte in chunk
+            )
         )
-        lines.append(f"{hex_part:<{hex_width}} {ascii_part}")
-    return "\n".join(lines)
+    return "\n".join(hex_lines), "\n".join(ascii_lines)
+
+
+def _hexdump_text(value: bytes, width: int = 16) -> str:
+    """Render bytes as the historical combined hex + ASCII text form.
+
+    Table columns now use separate hex/ASCII columns via
+    :func:`_expanded_table`; this combined form remains for value
+    normalization and backward-compatible callers.
+    """
+
+    hex_text, ascii_text = _hexdump_parts(value, width)
+    if not hex_text:
+        return ""
+    hex_width = width * 3 - 1
+    return "\n".join(
+        f"{hex_line:<{hex_width}} {ascii_line}"
+        for hex_line, ascii_line in zip(
+            hex_text.split("\n"), ascii_text.split("\n")
+        )
+    )
 
 
 def _hex_text(value: int) -> str:

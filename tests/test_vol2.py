@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, Select
+from textual.widgets import Input, Select, Switch
 
 from vol3_tui.app import Vol3TuiApp
 from vol3_tui.config import AppConfig
@@ -19,11 +19,15 @@ from vol3_tui.vol2_service import (
     build_plugin_infos,
     build_vol2_argv,
     bundled_vol2_command,
+    normalize_vol2_global_options,
     quick_plugins_for_vol2,
     run_vol2_plugin,
+    vol2_advanced_specs,
 )
+from vol3_tui.widgets.confirm_screen import ConfirmScreen
 from vol3_tui.widgets.export_screen import ExportRequest
 from vol3_tui.widgets.parameter_form import ParameterFormScreen
+from vol3_tui.widgets.profile_picker import ProfilePickerScreen
 from vol3_tui.workers import PluginJob
 
 FAKE_VOL2 = Path(__file__).with_name("vol2_fake.py").absolute()
@@ -218,6 +222,83 @@ def test_vol2_command_builder_never_accepts_global_or_injected_options(tmp_path)
     assert "--empty" not in argv
 
 
+def test_vol2_advanced_global_options_are_normalized_and_built_safely():
+    assert normalize_vol2_global_options(
+        {
+            "dtb": " 0x1000 ",
+            "force": True,
+            "kdbg": "   ",
+            "shift": None,
+            "physical_shift": "",
+        }
+    ) == {"dtb": "0x1000", "force": True}
+    with pytest.raises(Volatility2Error, match="不允许"):
+        normalize_vol2_global_options({"write": True})
+
+    specs = vol2_advanced_specs({"dtb": "0x1000", "force": True})
+    defaults = {spec.name: spec.default for spec in specs}
+    assert defaults["dtb"] == "0x1000"
+    assert defaults["force"] is True
+    assert defaults["kdbg"] is None
+    assert defaults["virtual_shift"] is None
+
+    argv = build_vol2_argv(
+        base_argv=("volatility",),
+        plugin_name="echo",
+        parameters={},
+        image_path="image.raw",
+        output_path="out.json",
+        profile="Win7SP1x64",
+        global_options={
+            "dtb": " 0x1000 ",
+            "kdbg": "",
+            "force": True,
+        },
+    )
+    assert argv == [
+        "volatility",
+        "--filename=image.raw",
+        "--output=json",
+        "--output-file=out.json",
+        "--profile=Win7SP1x64",
+        "--dtb=0x1000",
+        "--force",
+        "echo",
+    ]
+    with pytest.raises(Volatility2Error, match="不允许"):
+        build_vol2_argv(
+            base_argv=("volatility",),
+            plugin_name="echo",
+            parameters={},
+            image_path="image.raw",
+            output_path="out.json",
+            global_options={"write": True},
+        )
+
+
+def test_vol2_worker_passes_global_options_through_payload(tmp_path):
+    job = PluginJob(
+        image_path=tmp_path / "image.raw",
+        plugin_name="echo",
+        parameters={},
+        output_dir=tmp_path,
+        engine="vol2",
+        vol2_argv=(sys.executable, str(FAKE_VOL2)),
+        vol2_profile="Win7SP1x64",
+        vol2_global_options={"dtb": "0x1000", "force": True},
+    )
+    assert job._payload()["vol2_global_options"] == {
+        "dtb": "0x1000",
+        "force": True,
+    }
+    job.start()
+    events = _wait_job(job)
+    result = events[-1].data
+    rows = dict(result.rows)
+    assert rows["dtb"] == '"0x1000"'
+    assert rows["force"] == "true"
+
+
 def test_vol2_worker_runs_fake_cli_and_formats_bytes(tmp_path):
     job = PluginJob(
         image_path=tmp_path / "image.raw",
@@ -237,10 +318,12 @@ def test_vol2_worker_runs_fake_cli_and_formats_bytes(tmp_path):
     assert job.finished is True
     assert [event.kind for event in events].count("result") == 1
     result = events[-1].data
-    assert result.columns == ["Item", "Data"]
+    assert result.columns == ["Item", "Data (hex)", "Data (ASCII)"]
     assert result.rows[0][0] == "DefaultPassword"
-    assert "Hello." in result.rows[0][1]
-    assert "48 65 6c 6c 6f 00" in result.rows[0][1]
+    assert "Hello." in result.rows[0][2]
+    assert "Hello." not in result.rows[0][1]
+    assert result.rows[1][1] == "01 02 03 04"
+    assert result.rows[1][2] == "...."
     logs = [event.message for event in events if event.kind == "log"]
     assert any("running fake plugin lsadump" in message for message in logs)
 
@@ -290,9 +373,15 @@ def test_vol2_run_function_parameter_forwarding(tmp_path):
         image_path=tmp_path / "image.raw",
         profile="WinXPSP2x86",
         output_dir=tmp_path,
+        global_options={"dtb": "0x1000", "force": True},
     )
     assert table.columns == ["Option", "Value"]
-    assert dict(table.rows) == {"flag": "true", "token": '"abc"'}
+    assert dict(table.rows) == {
+        "dtb": '"0x1000"',
+        "flag": "true",
+        "force": "true",
+        "token": '"abc"',
+    }
 
 
 @pytest.mark.asyncio
@@ -325,6 +414,26 @@ async def test_app_starts_directly_in_volatility2(tmp_path, synthetic_image):
         ]
         assert "Volatility 2 2.6.1" in str(
             app.query_one("#image-info").render()
+        )
+
+        # Opening the picker immediately after direct Vol2 startup must not
+        # race against modal composition.
+        app._open_vol2_profile_picker()
+        await _wait_until(
+            lambda: isinstance(app.screen, ProfilePickerScreen), pilot
+        )
+        await pilot.pause(0.2)
+        picker = app.screen
+        assert isinstance(picker, ProfilePickerScreen)
+        picker.query_one("#profile-filter", Input).value = "Win10x64"
+        await pilot.pause(0.2)
+        await pilot.press("enter")
+        await _wait_until(
+            lambda: (
+                not isinstance(app.screen, ProfilePickerScreen)
+                and app._current_vol2_profile() == "Win10x64"
+            ),
+            pilot,
         )
 
 
@@ -450,16 +559,69 @@ async def test_app_switches_to_volatility2_runs_plugin_and_switches_back(
         assert app.vol2_service is not None
         assert any(plugin.key == "lsadump" for plugin in app.plugins)
         assert "lsadump" in [plugin.key for plugin in app._quick_map]
+        await pilot.press("f8")
+        await pilot.pause(0.1)
+        assert app.download_symbols is False
+        assert not isinstance(app.screen, ConfirmScreen)
         image_text = str(app.query_one("#image-info").render())
         assert "Volatility 2 2.6.1" in image_text
         assert "Win7SP1x64" in image_text
 
+        assert app.query_one("#vol2-actions").display is True
+        assert app.query_one("#vol2-advanced").disabled is False
         profile_input = app.query_one("#vol2-profile", Input)
         assert profile_input.value == "Win7SP1x64"
-        profile_input.value = "WinXPSP2x86"
-        await pilot.pause(0.1)
-        assert app.config.vol2_profile == "WinXPSP2x86"
+
+        app._open_vol2_profile_picker()
+        await _wait_until(
+            lambda: isinstance(app.screen, ProfilePickerScreen), pilot
+        )
+        picker = app.screen
+        assert isinstance(picker, ProfilePickerScreen)
+        await pilot.pause(0.2)
+        picker.query_one("#profile-filter", Input).value = "xp"
+        await pilot.pause(0.2)
+        await pilot.press("enter")
+        await _wait_until(
+            lambda: (
+                not isinstance(app.screen, ProfilePickerScreen)
+                and profile_input.value == "WinXPSP2x86"
+                and app.config.vol2_profile == "WinXPSP2x86"
+            ),
+            pilot,
+        )
         assert str(app.query_one("#image-info").render()).find("WinXPSP2x86") >= 0
+
+        app._open_vol2_advanced_options()
+        await _wait_until(
+            lambda: isinstance(app.screen, ParameterFormScreen), pilot
+        )
+        advanced = app.screen
+        assert isinstance(advanced, ParameterFormScreen)
+        assert [spec.name for spec in advanced.specs] == [
+            "dtb",
+            "kdbg",
+            "kpcr",
+            "cookie",
+            "shift",
+            "physical_shift",
+            "virtual_shift",
+            "force",
+        ]
+        await pilot.pause(0.2)
+        advanced.query_one("#param-widget-0", Input).value = "0x1000"
+        advanced.query_one("#param-widget-7", Switch).value = True
+        await pilot.pause(0.1)
+        await pilot.click("#form-submit")
+        await _wait_until(
+            lambda: (
+                not isinstance(app.screen, ParameterFormScreen)
+                and app._vol2_global_options
+                == {"dtb": "0x1000", "force": True}
+            ),
+            pilot,
+        )
+        assert "全局" in str(app.query_one("#image-info").render())
 
         lsadump = next(plugin for plugin in app.plugins if plugin.key == "lsadump")
         app._open_plugin_form(lsadump)
@@ -480,9 +642,14 @@ async def test_app_switches_to_volatility2_runs_plugin_and_switches_back(
             pilot,
         )
         assert app.current_table is not None
-        assert app.current_table.columns == ["Item", "Data"]
+        assert app.current_table.columns == [
+            "Item",
+            "Data (hex)",
+            "Data (ASCII)",
+        ]
         assert app.current_table.rows[0][0] == "DefaultPassword"
-        assert "Hello." in app.current_table.rows[0][1]
+        assert "Hello." in app.current_table.rows[0][2]
+        assert "Hello." not in app.current_table.rows[0][1]
         assert app.detection.os == "linux"  # Vol2 must not run Vol3 OS confirmation
         logs = app.query_one("#log-panel").lines
         log_text = "\n".join(
@@ -501,12 +668,38 @@ async def test_app_switches_to_volatility2_runs_plugin_and_switches_back(
                 overwrite=True,
             )
         )
+        await _wait_until(
+            lambda: not app.export_running and export_path.exists(), pilot
+        )
         exported = json.loads(export_path.read_text(encoding="utf-8"))
         assert exported["metadata"]["engine"] == "vol2"
         assert exported["metadata"]["profile"] == "WinXPSP2x86"
+        assert exported["metadata"]["vol2_global_options"] == {
+            "dtb": "0x1000",
+            "force": True,
+        }
 
         select = app.query_one("#engine-select", Select)
+        # Switching with results asks for confirmation; first cancel and keep data.
         select.value = "vol3"
+        await _wait_until(
+            lambda: isinstance(app.screen, ConfirmScreen), pilot
+        )
+        await pilot.pause(0.3)
+        await pilot.click("#confirm-no")
+        await _wait_until(
+            lambda: not isinstance(app.screen, ConfirmScreen), pilot
+        )
+        assert app.engine == "vol2"
+        assert select.value == "vol2"
+        assert app.current_table is not None
+
+        select.value = "vol3"
+        await _wait_until(
+            lambda: isinstance(app.screen, ConfirmScreen), pilot
+        )
+        await pilot.pause(0.3)
+        await pilot.click("#confirm-yes")
         await _wait_until(
             lambda: (
                 app.engine == "vol3"
@@ -517,6 +710,7 @@ async def test_app_switches_to_volatility2_runs_plugin_and_switches_back(
         )
         assert app.config.engine == "vol3"
         assert app.query_one("#vol2-bar").display is False
+        assert app.query_one("#vol2-actions").display is False
         assert app.query_one("#vol2-profile", Input).disabled is True
         assert app.detection.os == "linux"
         assert len(app.plugins) >= 50

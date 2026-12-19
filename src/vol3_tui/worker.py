@@ -128,6 +128,7 @@ def _run_vol2(
             parameters=_decode_value(payload.get("parameters", {})) or {},
             image_path=str(payload["image_path"]),
             profile=str(payload.get("vol2_profile", "")),
+            global_options=_decode_value(payload.get("vol2_global_options", {})) or {},
             output_dir=payload.get("output_dir"),
             progress_callback=progress_callback,
             log_callback=log_callback,

@@ -8,11 +8,11 @@ from rich.text import Text
 from textual import on
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from ..volatility_service import TableData, format_cell
 
-MAX_VISIBLE_ROWS = 5000
+DEFAULT_PAGE_SIZE = 500
 MAX_CELL_CHARACTERS = 300
 MAX_CELL_LINES = 6
 
@@ -36,8 +36,12 @@ class ResultsPanel(Vertical):
     class RowCleared(Message):
         pass
 
-    def __init__(self, *, id: str | None = None) -> None:
+    def __init__(
+        self, *, id: str | None = None, page_size: int = DEFAULT_PAGE_SIZE
+    ) -> None:
         super().__init__(id=id)
+        self._page_size = max(1, int(page_size))
+        self._page = 0
         self._table: TableData | None = None
         self._query = ""
         self._sort_column: int | None = None
@@ -54,6 +58,9 @@ class ResultsPanel(Vertical):
                 id="result-filter",
                 disabled=True,
             )
+            yield Button("上页", id="page-prev", disabled=True)
+            yield Static("1/1", id="page-info")
+            yield Button("下页", id="page-next", disabled=True)
             yield Static("等待运行插件", id="result-count")
         yield DataTable(id="results-table", zebra_stripes=True, cursor_type="cell")
 
@@ -77,6 +84,22 @@ class ResultsPanel(Vertical):
     def filtered_count(self) -> int:
         return len(self._filtered_rows)
 
+    def on_mount(self) -> None:
+        self._set_page_controls(visible=False, page_number=1, page_count=1)
+
+    def _set_page_controls(
+        self, *, visible: bool, page_number: int, page_count: int
+    ) -> None:
+        previous_button = self.query_one("#page-prev", Button)
+        next_button = self.query_one("#page-next", Button)
+        info = self.query_one("#page-info", Static)
+        previous_button.display = visible
+        next_button.display = visible
+        info.display = visible
+        previous_button.disabled = not visible or page_number <= 1
+        next_button.disabled = not visible or page_number >= page_count
+        info.update(f"{page_number}/{page_count}")
+
     def focus_filter(self) -> None:
         filter_input = self.query_one("#result-filter", Input)
         if not filter_input.disabled:
@@ -84,6 +107,7 @@ class ResultsPanel(Vertical):
 
     def clear(self) -> None:
         self._table = None
+        self._page = 0
         self._query = ""
         self._sort_column = None
         self._sort_reverse = False
@@ -94,12 +118,14 @@ class ResultsPanel(Vertical):
         self.query_one("#result-filter", Input).value = ""
         self.query_one("#results-title", Static).update("结果")
         self.query_one("#result-count", Static).update("等待运行插件")
+        self._set_page_controls(visible=False, page_number=1, page_count=1)
         table = self.query_one(DataTable)
         table.clear(columns=True)
         self.post_message(self.RowCleared())
 
     def set_table(self, data: TableData, *, title: str = "结果") -> None:
         self._table = data
+        self._page = 0
         self._query = ""
         self._sort_column = None
         self._sort_reverse = False
@@ -209,16 +235,47 @@ class ResultsPanel(Vertical):
             self.RowChanged(self._table.columns, row, row_number=source_index + 1)
         )
 
+    @property
+    def page(self) -> int:
+        return self._page
+
+    @property
+    def page_count(self) -> int:
+        count = len(self._filtered_rows)
+        return max(1, (count + self._page_size - 1) // self._page_size)
+
+    def _move_to_page(self, page: int) -> bool:
+        target = max(0, min(page, self.page_count - 1))
+        if target == self._page:
+            return False
+        self._page = target
+        self._render_view()
+        return True
+
+    def next_page(self) -> bool:
+        return self._move_to_page(self._page + 1)
+
+    def previous_page(self) -> bool:
+        return self._move_to_page(self._page - 1)
+
+    def _focus_table(self) -> None:
+        try:
+            self.app.set_focus(self.query_one(DataTable))
+        except Exception:
+            pass
+
     def _render_view(self) -> None:
         table_widget = self.query_one(DataTable)
         count_widget = self.query_one("#result-count", Static)
         self._highlighted_row = None
 
         if self._table is None or not self._table.columns:
+            self._page = 0
             self._filtered_rows = []
             self._displayed_rows = []
             table_widget.clear(columns=True)
             count_widget.update("等待运行插件")
+            self._set_page_controls(visible=False, page_number=1, page_count=1)
             self.post_message(self.RowCleared())
             return
 
@@ -226,7 +283,17 @@ class ResultsPanel(Vertical):
         filtered = [(index, row) for index, row in indexed if self._visible(row)]
         filtered = self._sorted_rows(filtered)
         self._filtered_rows = filtered
-        self._displayed_rows = filtered[:MAX_VISIBLE_ROWS]
+        page_count = max(
+            1, (len(filtered) + self._page_size - 1) // self._page_size
+        )
+        self._page = max(0, min(self._page, page_count - 1))
+        start = self._page * self._page_size
+        self._displayed_rows = filtered[start : start + self._page_size]
+        self._set_page_controls(
+            visible=page_count > 1,
+            page_number=self._page + 1,
+            page_count=page_count,
+        )
 
         table_widget.clear(columns=True)
         headers: list[Text] = []
@@ -259,8 +326,8 @@ class ResultsPanel(Vertical):
             summary = f"匹配 {len(self._filtered_rows)} / 共 {total} 行"
         else:
             summary = f"共 {total} 行"
-        if len(self._displayed_rows) < len(self._filtered_rows):
-            summary += f" · 仅显示前 {len(self._displayed_rows)} 行（导出不受影响）"
+        if page_count > 1:
+            summary += f" · 显示 {start + 1}–{start + len(self._displayed_rows)} 行"
         count_widget.update(summary)
 
     @on(Input.Changed, "#result-filter")
@@ -269,6 +336,7 @@ class ResultsPanel(Vertical):
         if query == self._query:
             return
         self._query = query
+        self._page = 0
         self._render_view()
 
     @on(DataTable.HeaderSelected)
@@ -281,7 +349,20 @@ class ResultsPanel(Vertical):
         else:
             self._sort_column = column
             self._sort_reverse = False
+        self._page = 0
         self._render_view()
+        event.stop()
+
+    @on(Button.Pressed, "#page-prev")
+    def _handle_previous_page(self, event: Button.Pressed) -> None:
+        if self.previous_page():
+            self._focus_table()
+        event.stop()
+
+    @on(Button.Pressed, "#page-next")
+    def _handle_next_page(self, event: Button.Pressed) -> None:
+        if self.next_page():
+            self._focus_table()
         event.stop()
 
     @on(DataTable.RowHighlighted)

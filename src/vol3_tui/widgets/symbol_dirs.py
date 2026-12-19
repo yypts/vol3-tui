@@ -56,6 +56,9 @@ class SymbolDirsScreen(ModalScreen[list[str] | None]):
                 yield Button("取消", id="symbols-cancel")
 
     def on_mount(self) -> None:
+        self.call_after_refresh(self._focus_initial)
+
+    def _focus_initial(self) -> None:
         try:
             self.query_one("#symbol-dirs-text", TextArea).focus()
         except Exception:

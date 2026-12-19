@@ -66,6 +66,7 @@ class PluginJob:
         engine: str = "vol3",
         vol2_argv: Sequence[str] = (),
         vol2_profile: str = "",
+        vol2_global_options: Mapping[str, Any] | None = None,
     ) -> None:
         self.image_path = str(image_path)
         self.plugin_name = plugin_name
@@ -78,6 +79,7 @@ class PluginJob:
         self.engine = engine
         self.vol2_argv = tuple(str(item) for item in vol2_argv)
         self.vol2_profile = str(vol2_profile)
+        self.vol2_global_options = dict(vol2_global_options or {})
         self._process: subprocess.Popen[bytes] | None = None
         self._started = False
         self._finished = False
@@ -107,6 +109,7 @@ class PluginJob:
             "engine": self.engine,
             "vol2_argv": list(self.vol2_argv),
             "vol2_profile": self.vol2_profile,
+            "vol2_global_options": _encode_value(self.vol2_global_options),
         }
 
     @property

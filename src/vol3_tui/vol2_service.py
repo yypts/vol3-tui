@@ -20,12 +20,12 @@ import subprocess
 import sys
 import tempfile
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .plugin_catalog import CATEGORY_MAC, PluginInfo, categorize
-from .volatility_service import ParameterSpec, TableData, _hexdump_text
+from .volatility_service import ParameterSpec, TableData
 
 VOL2_DISCOVERY_TIMEOUT = 180.0
 _BUNDLED_VOL2_EXECUTABLE = "volatility_2.6_lin64_standalone"
@@ -76,9 +76,75 @@ VOL2_GLOBAL_OPTIONS = frozenset(
     }
 )
 
+# Curated global options that are safe and useful to expose in the UI/worker.
+# Everything else in VOL2_GLOBAL_OPTIONS (output paths, write, help, ...) is
+# controlled by vol3-tui and never accepted from user forms.
+VOL2_ADVANCED_SPECS: tuple[ParameterSpec, ...] = (
+    ParameterSpec(
+        name="dtb",
+        kind="string",
+        description="DTB 地址（例如 0x...）；自动检测失败时指定 Windows 页目录基址。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="kdbg",
+        kind="string",
+        description="Windows KDBG 地址（例如 0x...）。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="kpcr",
+        kind="string",
+        description="KPCR 地址（例如 0x...）；指定 Windows 内核处理器控制区。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="cookie",
+        kind="string",
+        description="Windows 10 KDBG cookie（例如 0x...）。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="shift",
+        kind="string",
+        description="Linux 内核虚拟/物理 shift 地址（例如 0x...）。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="physical_shift",
+        kind="string",
+        description="Linux 内核物理 shift 地址（例如 0x...）。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="virtual_shift",
+        kind="string",
+        description="Linux 内核虚拟 shift 地址（例如 0x...）。",
+        optional=True,
+        required=False,
+    ),
+    ParameterSpec(
+        name="force",
+        kind="bool",
+        description="强制继续：当自动检测或 profile 校验有疑问时仍尝试运行。",
+        optional=True,
+        required=False,
+    ),
+)
+VOL2_ADVANCED_OPTION_KINDS: dict[str, str] = {
+    spec.name: spec.kind for spec in VOL2_ADVANCED_SPECS
+}
+
 # The JSON renderer loses Volatility's Python value types.  These built-in
 # output columns are declared as `Bytes` by the Volatility 2 plugins' unified
-# output implementations and therefore contain hex-encoded byte strings.
+# output implementations and contain hex-encoded byte strings; each is
+# expanded into "<column> (hex)" and "<column> (ASCII)" table columns.
 VOL2_BYTES_COLUMNS: dict[str, frozenset[str]] = {
     "apihooks": frozenset({"Data"}),
     "clipboard": frozenset({"Data"}),
@@ -187,6 +253,48 @@ class Volatility2Error(RuntimeError):
 
 class Volatility2NotConfigured(Volatility2Error):
     """Raised when no usable Volatility 2 command can be found."""
+
+
+def normalize_vol2_global_options(values: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Validate and normalize the curated Vol2 global options."""
+
+    source = values or {}
+    for raw_name in source:
+        name = str(raw_name)
+        if name not in VOL2_ADVANCED_OPTION_KINDS:
+            raise Volatility2Error(f"不允许的 Vol2 全局选项: {name!r}")
+    normalized: dict[str, Any] = {}
+    for spec in VOL2_ADVANCED_SPECS:
+        if spec.name not in source:
+            continue
+        value = source[spec.name]
+        if spec.kind == "bool":
+            if bool(value):
+                normalized[spec.name] = True
+            continue
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            normalized[spec.name] = text
+    return normalized
+
+
+def vol2_advanced_specs(
+    current: Mapping[str, Any] | None = None,
+) -> list[ParameterSpec]:
+    """Build the advanced-options form specs with current values as defaults."""
+
+    values = current or {}
+    specs: list[ParameterSpec] = []
+    for spec in VOL2_ADVANCED_SPECS:
+        value = values.get(spec.name)
+        if spec.kind == "bool":
+            default: Any = bool(value)
+        else:
+            default = str(value).strip() if value not in (None, "") else None
+        specs.append(replace(spec, default=default))
+    return specs
 
 
 @dataclass(frozen=True)
@@ -638,12 +746,14 @@ def build_vol2_argv(
     image_path: Path | str,
     output_path: Path | str,
     profile: str = "",
+    global_options: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Build the Volatility 2 JSON invocation without a shell.
 
-    Only plugin-specific option names can be supplied by the form.  Global
-    options such as --write, --output-file, and --profile are owned by this
-    function and can never be overridden by form values.
+    Plugin-specific option names plus a curated allowlist of global options
+    (dtb/kdbg/kpcr/cookie/shift*/force) may be supplied.  Output paths,
+    --write, --profile, and other globals are owned by this function and can
+    never be overridden by form values.
     """
 
     if not base_argv:
@@ -658,6 +768,20 @@ def build_vol2_argv(
     profile_text = str(profile or "").strip()
     if profile_text:
         argv.append(f"--profile={profile_text}")
+    for raw_name, raw_value in (global_options or {}).items():
+        name = str(raw_name)
+        kind = VOL2_ADVANCED_OPTION_KINDS.get(name)
+        if kind is None:
+            raise Volatility2Error(f"不允许的 Vol2 全局选项: {name!r}")
+        if kind == "bool":
+            if bool(raw_value):
+                argv.append(f"--{name}")
+            continue
+        if raw_value is None:
+            continue
+        text = str(raw_value).strip()
+        if text:
+            argv.append(f"--{name}={text}")
     argv.append(command)
     for raw_name, raw_value in parameters.items():
         name = str(raw_name)
@@ -727,14 +851,27 @@ def _vol2_error_message(
     return message, hint
 
 
-def _apply_vol2_bytes_columns(table: TableData, plugin_name: str) -> None:
-    columns = VOL2_BYTES_COLUMNS.get(plugin_name)
-    if not columns:
-        return
-    for index, column in enumerate(table.columns):
-        if column not in columns:
-            continue
-        for row in table.rows:
+def _prepare_vol2_bytes_columns(
+    columns: Sequence[Any],
+    rows: list[list[Any]],
+    plugin_name: str,
+) -> set[int]:
+    """Return known byte columns and convert their hex strings to bytes.
+
+    Returning the matched column indexes lets ``TableData.from_rows`` expand
+    them into separate hex and ASCII columns even when a row is missing.
+    """
+
+    known = VOL2_BYTES_COLUMNS.get(plugin_name)
+    if not known:
+        return set()
+    indices = {
+        index
+        for index, column in enumerate(columns)
+        if str(column) in known
+    }
+    for index in indices:
+        for row in rows:
             if index >= len(row):
                 continue
             value = row[index]
@@ -752,7 +889,8 @@ def _apply_vol2_bytes_columns(table: TableData, plugin_name: str) -> None:
             except ValueError:
                 continue
             if raw:
-                row[index] = _hexdump_text(raw)
+                row[index] = raw
+    return indices
 
 
 def run_vol2_plugin(
@@ -762,6 +900,7 @@ def run_vol2_plugin(
     parameters: Mapping[str, Any],
     image_path: Path | str,
     profile: str = "",
+    global_options: Mapping[str, Any] | None = None,
     output_dir: Path | str | None = None,
     progress_callback: Callable[[float, str], None] | None = None,
     log_callback: Callable[[int, str], None] | None = None,
@@ -794,6 +933,7 @@ def run_vol2_plugin(
             image_path=image_path,
             output_path=json_path,
             profile=profile,
+            global_options=global_options,
         )
         progress(5.0, "启动 Volatility 2…")
         with stdout_path.open("wb") as stdout_file:
@@ -865,8 +1005,7 @@ def run_vol2_plugin(
             raise Volatility2Error("Volatility 2 的 JSON 结果缺少 columns 或 rows。")
         if any(not isinstance(row, list) for row in rows):
             raise Volatility2Error("Volatility 2 的 JSON 结果行不是数组。")
-        table = TableData.from_rows(columns, rows)
-        _apply_vol2_bytes_columns(table, plugin)
-        return table
+        bytes_columns = _prepare_vol2_bytes_columns(columns, rows, plugin)
+        return TableData.from_rows(columns, rows, hexdump_columns=bytes_columns)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

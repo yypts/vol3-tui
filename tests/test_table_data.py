@@ -61,6 +61,64 @@ def test_treegrid_is_flattened_with_column_metadata():
     assert table.records()[1]["PID"] == 8
 
 
+def test_table_expands_hexbytes_into_separate_hex_and_ascii_columns():
+    table = TableData.from_rows(
+        ["PID", "Data"],
+        [
+            [7, format_hints.HexBytes(b"ABC\x00DEF")],
+            [8, NotAvailableValue()],
+        ],
+    )
+    assert table.columns == ["PID", "Data (hex)", "Data (ASCII)"]
+    assert table.rows[0] == [7, "41 42 43 00 44 45 46", "ABC.DEF"]
+    assert table.rows[1] == [8, "N/A", ""]
+
+
+def test_treegrid_hexbytes_columns_expand_and_keep_ascii_alignment():
+    def generator():
+        yield 0, (format_hints.HexBytes(bytes(range(0x30, 0x50))),)
+        yield 1, (NotAvailableValue(),)
+
+    grid = TreeGrid(
+        [("Data", format_hints.HexBytes)],
+        generator(),
+    )
+    table = TableData.from_treegrid(grid)
+    assert table.columns == ["Data (hex)", "Data (ASCII)"]
+    assert table.rows[0][0].splitlines() == [
+        "30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f",
+        "40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f",
+    ]
+    assert table.rows[0][1].splitlines() == [
+        "0123456789:;<=>?",
+        "@ABCDEFGHIJKLMNO",
+    ]
+    assert table.rows[1] == ["N/A", ""]
+
+    absent_only = TableData.from_treegrid(
+        TreeGrid(
+            [("Data", format_hints.HexBytes)],
+            iter([(0, (NotAvailableValue(),))]),
+        )
+    )
+    assert absent_only.columns == ["Data (hex)", "Data (ASCII)"]
+    assert absent_only.rows == [["N/A", ""]]
+
+
+def test_forced_byte_columns_expand_without_changing_plain_bytes_columns():
+    forced = TableData.from_rows(
+        ["Data"],
+        [[b"AB"], ["N/A"]],
+        hexdump_columns={0},
+    )
+    assert forced.columns == ["Data (hex)", "Data (ASCII)"]
+    assert forced.rows == [["41 42", "AB"], ["N/A", ""]]
+
+    plain = TableData.from_rows(["Data"], [[b"plain text"]])
+    assert plain.columns == ["Data"]
+    assert plain.rows == [["plain text"]]
+
+
 def test_normalization_handles_common_volatility_value_wrappers():
     assert normalize_value(None) == ""
     assert normalize_value(True) is True

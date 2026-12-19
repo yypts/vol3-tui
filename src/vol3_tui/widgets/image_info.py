@@ -44,6 +44,9 @@ class ImageInfoPanel(Static):
         engine_version: str = "",
         status: SymbolStatus | None = None,
         profile: str = "",
+        profile_known: bool = True,
+        runtime_label: str = "",
+        advanced_count: int = 0,
         download_symbols: bool = False,
     ) -> None:
         text = Text()
@@ -61,9 +64,18 @@ class ImageInfoPanel(Static):
         if engine == "vol2":
             text.append("Profile  ", style="bold")
             if profile:
-                text.append(f"{profile}\n")
+                if profile_known:
+                    text.append(f"{profile}\n")
+                else:
+                    text.append(f"{profile}（未在内置列表）\n", style="yellow")
             else:
                 text.append("未设置（例如 Win7SP1x64）\n", style="yellow")
+            if runtime_label:
+                text.append("运行时  ", style="bold")
+                text.append(f"{runtime_label}\n", style="dim")
+            if advanced_count:
+                text.append("全局  ", style="bold")
+                text.append(f"{advanced_count} 项\n", style="dim")
             text.append("插件  ", style="bold")
             text.append(f"已发现 {plugin_count} 个\n", style="dim")
             self.update(text)

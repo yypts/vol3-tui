@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import sys
+import time
+from pathlib import Path
 
 import pytest
 from rich.text import Text
-from textual.widgets import DataTable, Input, Select, TabbedContent
+from textual.widgets import DataTable, Input, Select, Static, TabbedContent
 from volatility3.framework.renderers import format_hints
 
 from vol3_tui.app import Vol3TuiApp
 from vol3_tui.config import AppConfig
 from vol3_tui.plugin_catalog import PluginInfo
 from vol3_tui.volatility_service import TableData
-from vol3_tui.widgets.export_screen import ExportScreen
+from vol3_tui.widgets.export_progress import ExportProgressScreen
+from vol3_tui.widgets.export_screen import ExportRequest, ExportScreen
 from vol3_tui.widgets.parameter_form import ParameterFormScreen
 from vol3_tui.widgets.results_table import ResultsPanel
 from vol3_tui.workers import PluginJob
@@ -25,6 +28,15 @@ async def _wait_for_bootstrap(app: Vol3TuiApp, pilot) -> None:
             return
         await pilot.pause(0.05)
     pytest.fail("app did not finish bootstrap")
+
+
+async def _wait_until(predicate, pilot, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await pilot.pause(0.05)
+    pytest.fail("condition was not met before timeout")
 
 
 @pytest.fixture()
@@ -135,7 +147,13 @@ async def test_app_bootstraps_form_filter_sort_export_and_details(
         await pilot.pause(0.3)
         assert isinstance(app.screen, ExportScreen)
         await pilot.click("#export-submit")
-        await pilot.pause(0.5)
+        await _wait_until(
+            lambda: (
+                not app.export_running
+                and len(list(export_dir.glob("*.csv"))) == 1
+            ),
+            pilot,
+        )
         exported = list(export_dir.glob("*.csv"))
         assert len(exported) == 1
         lines = exported[0].read_text(encoding="utf-8").splitlines()
@@ -157,6 +175,7 @@ async def test_hexdump_ascii_rows_and_cell_copy(tmp_path, synthetic_image):
             ["PID", "Secret"],
             [[7, format_hints.HexBytes(bytes(range(0x30, 0x80)))]],
         )
+        assert table.columns == ["PID", "Secret (hex)", "Secret (ASCII)"]
         panel.set_table(table, title="结果 · hexdump")
         app.current_table = table
         app._update_controls()
@@ -165,8 +184,8 @@ async def test_hexdump_ascii_rows_and_cell_copy(tmp_path, synthetic_image):
         assert app.query_one("#results-table", DataTable).cursor_type == "cell"
         table_widget = app.query_one("#results-table", DataTable)
         row_key = next(iter(table_widget.rows))
-        # 80 bytes at 16 per row would be 5 lines; the table shows 4 + "…".
-        assert table_widget.get_row_height(row_key) == 4
+        # Both the hex and ASCII cells contain all 5 rows of bytes.
+        assert table_widget.get_row_height(row_key) == 5
         for _ in range(40):
             details = str(app.query_one("#details-body").render())
             if "0123456789:;<=>?" in details:
@@ -175,6 +194,8 @@ async def test_hexdump_ascii_rows_and_cell_copy(tmp_path, synthetic_image):
         assert "0123456789:;<=>?" in details
         assert "@ABCDEFGHIJKLMNO" in details
         assert "pqrstuvwxyz{|}~." in details
+        assert "Secret (hex)" in details
+        assert "Secret (ASCII)" in details
         svg = app.export_screenshot()
         assert "0123456789" in svg
         assert "ABCDEFGHIJKLMNO" in svg
@@ -184,9 +205,19 @@ async def test_hexdump_ascii_rows_and_cell_copy(tmp_path, synthetic_image):
         await pilot.press("f4")
         await pilot.pause(0.2)
         assert app._clipboard.startswith("30 31 32 33")  # type: ignore[attr-defined]
-        assert "0123456789:;<=>?" in app._clipboard  # type: ignore[attr-defined]
+        assert "0123456789:;<=>?" not in app._clipboard  # type: ignore[attr-defined]
+        assert "pqrstuvwxyz{|}~." not in app._clipboard  # type: ignore[attr-defined]
+        # The copied hex cell contains all 5 hex lines, without ASCII.
+        assert app._clipboard.count("\n") == 4  # type: ignore[attr-defined]
+
+        table_widget.move_cursor(row=0, column=2, animate=False)
+        await pilot.press("f4")
+        await pilot.pause(0.2)
+        assert app._clipboard.startswith("0123456789:;<=>?")  # type: ignore[attr-defined]
+        assert "@ABCDEFGHIJKLMNO" in app._clipboard  # type: ignore[attr-defined]
         assert "pqrstuvwxyz{|}~." in app._clipboard  # type: ignore[attr-defined]
-        # The copied value is the full 5-line dump, not the 4-line table preview.
+        assert "30 31" not in app._clipboard  # type: ignore[attr-defined]
+        # The copied ASCII cell contains all 5 ASCII lines, without hex.
         assert app._clipboard.count("\n") == 4  # type: ignore[attr-defined]
 
         table_widget.move_cursor(row=0, column=0, animate=False)
@@ -258,3 +289,90 @@ async def test_app_cancel_button_terminates_running_job(
                 break
         assert app.job_running is False
         assert app.current_job is None
+
+
+@pytest.mark.asyncio
+async def test_export_runs_in_background_and_can_be_cancelled(
+    tmp_path, synthetic_image, monkeypatch
+):
+    import vol3_tui.app as app_module
+    from vol3_tui.exporters import ExportCancelled
+
+    def slow_export(
+        table,
+        path,
+        format_name,
+        *,
+        overwrite,
+        metadata,
+        progress,
+        cancel_event,
+    ):
+        total = len(table.rows)
+        progress(0, total)
+        for index in range(1, total + 1):
+            if cancel_event.is_set():
+                raise ExportCancelled("导出已取消。")
+            time.sleep(0.02)
+            progress(index, total)
+        Path(path).write_text("done", encoding="utf-8")
+        return Path(path)
+
+    monkeypatch.setattr(app_module, "export_table", slow_export)
+    app = Vol3TuiApp(
+        image_path=synthetic_image,
+        config=AppConfig(symbol_dirs=[], export_dir=str(tmp_path / "exports")),
+        config_path=tmp_path / "config.toml",
+    )
+    async with app.run_test(size=(140, 45)) as pilot:
+        await _wait_for_bootstrap(app, pilot)
+        table = TableData.from_rows(
+            ["ID"], [[index] for index in range(1, 101)]
+        )
+        panel = app.query_one("#results-panel", ResultsPanel)
+        panel.set_table(table)
+        app.current_table = table
+        app.current_plugin = app.plugins[0]
+        app._update_controls()
+        target = tmp_path / "slow.csv"
+        app._handle_export_result(
+            ExportRequest(
+                format="csv",
+                path=str(target),
+                filtered_only=False,
+                overwrite=True,
+            )
+        )
+        await _wait_until(
+            lambda: isinstance(app.screen, ExportProgressScreen), pilot
+        )
+        assert app.export_running is True
+
+        def progress_visible() -> bool:
+            if not isinstance(app.screen, ExportProgressScreen):
+                return False
+            try:
+                status = str(
+                    app.screen.query_one(
+                        "#export-progress-status", Static
+                    ).render()
+                )
+            except Exception:
+                return False
+            return "已写入" in status and "/ 100 行" in status
+
+        await _wait_until(progress_visible, pilot)
+        progress_screen = app.screen
+        assert isinstance(progress_screen, ExportProgressScreen)
+        await pilot.click("#export-cancel-button")
+        await _wait_until(
+            lambda: (
+                not app.export_running
+                and not isinstance(app.screen, ExportProgressScreen)
+            ),
+            pilot,
+        )
+        assert not target.exists()
+        logs = app.query_one("#log-panel").lines
+        assert any("导出已取消" in str(line) for line in logs)
+        assert app.query_one("#export-button").disabled is False

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from rich.text import Text
 from textual import on, work
@@ -37,7 +38,7 @@ from .config import (
     normalize_symbol_dirs,
     save_config,
 )
-from .exporters import ExportError, export_table
+from .exporters import ExportCancelled, ExportError, export_table
 from .plugin_catalog import (
     PluginInfo,
     available_categories,
@@ -45,6 +46,7 @@ from .plugin_catalog import (
     quick_label,
     quick_plugins_for,
 )
+from .presets import DEFAULT_PRESET_FILENAME, PresetError, PresetStore
 from .symbol_manager import (
     OsDetection,
     SymbolManager,
@@ -55,7 +57,9 @@ from .vol2_service import (
     Volatility2Error,
     Volatility2Service,
     build_plugin_infos,
+    normalize_vol2_global_options,
     quick_plugins_for_vol2,
+    vol2_advanced_specs,
 )
 from .volatility_service import (
     ParameterSpec,
@@ -63,12 +67,15 @@ from .volatility_service import (
     TableData,
     VolatilityService,
 )
+from .widgets.confirm_screen import ConfirmScreen
 from .widgets.details import DetailsPanel
+from .widgets.export_progress import ExportProgressScreen
 from .widgets.export_screen import ExportRequest, ExportScreen
 from .widgets.help_screen import HelpScreen
 from .widgets.image_info import ImageInfoPanel
 from .widgets.log_panel import LogPanel
 from .widgets.parameter_form import ParameterFormScreen
+from .widgets.profile_picker import ProfilePickerScreen
 from .widgets.progress import ProgressPanel
 from .widgets.results_table import ResultsPanel
 from .widgets.symbol_dirs import SymbolDirsScreen
@@ -126,6 +133,20 @@ class Vol3TuiApp(App[None]):
     }
     #vol2-profile {
         width: 1fr;
+    }
+    #vol2-actions {
+        height: 3;
+        align-vertical: middle;
+    }
+    #vol2-profile-pick, #vol2-advanced {
+        width: 1fr;
+        min-width: 0;
+        height: 3;
+        padding: 0 1;
+        margin-left: 0;
+    }
+    #vol2-advanced {
+        margin-left: 1;
     }
     #plugin-tabs {
         height: 1fr;
@@ -190,6 +211,20 @@ class Vol3TuiApp(App[None]):
         height: 3;
         align-vertical: middle;
     }
+    #page-prev, #page-next {
+        min-width: 6;
+        width: 6;
+        height: 3;
+        padding: 0;
+    }
+    #page-info {
+        width: auto;
+        min-width: 5;
+        height: 3;
+        content-align: center middle;
+        padding: 0 1;
+        color: $text-muted;
+    }
     #results-title {
         width: auto;
         height: 3;
@@ -230,7 +265,8 @@ class Vol3TuiApp(App[None]):
         border: round $primary 20%;
     }
 
-    ParameterFormScreen, ExportScreen, SymbolDirsScreen, HelpScreen {
+    ParameterFormScreen, ExportScreen, ExportProgressScreen, SymbolDirsScreen,
+    HelpScreen, ProfilePickerScreen, ConfirmScreen {
         align: center middle;
         background: $background 70%;
     }
@@ -238,6 +274,29 @@ class Vol3TuiApp(App[None]):
         width: 78;
         max-width: 96%;
         height: 88%;
+        background: $surface;
+        border: thick $primary;
+        padding: 1 2;
+    }
+    #profile-dialog {
+        width: 60;
+        max-width: 96%;
+        height: 74%;
+        max-height: 88%;
+        background: $surface;
+        border: thick $primary;
+        padding: 1 2;
+    }
+    #profile-list {
+        height: 1fr;
+        margin-top: 1;
+        border: round $primary 25%;
+    }
+    #confirm-dialog {
+        width: 66;
+        max-width: 96%;
+        height: auto;
+        max-height: 80%;
         background: $surface;
         border: thick $primary;
         padding: 1 2;
@@ -250,6 +309,22 @@ class Vol3TuiApp(App[None]):
         background: $surface;
         border: thick $primary;
         padding: 1 2;
+    }
+    #export-progress-dialog {
+        width: 76;
+        max-width: 96%;
+        height: auto;
+        max-height: 80%;
+        background: $surface;
+        border: thick $primary;
+        padding: 1 2;
+    }
+    #export-progress-bar {
+        margin: 1 0;
+    }
+    #export-progress-status {
+        height: auto;
+        color: $text-muted;
     }
     #symbols-dialog {
         width: 82;
@@ -293,6 +368,21 @@ class Vol3TuiApp(App[None]):
         height: auto;
         color: $text-muted;
     }
+    #preset-box {
+        border: round $primary 25%;
+        padding: 0 1;
+    }
+    .preset-row {
+        height: 3;
+        align-vertical: middle;
+    }
+    #preset-name {
+        width: 1fr;
+    }
+    .preset-message {
+        height: auto;
+        margin-top: 0;
+    }
     .field-label {
         height: 1;
         margin-top: 1;
@@ -328,11 +418,15 @@ class Vol3TuiApp(App[None]):
     BINDINGS = [
         Binding("f5", "run_plugin", "运行", show=True),
         Binding("f6", "cancel_plugin", "取消", show=True),
+        Binding("f7", "focus_engine", "引擎", show=True),
+        Binding("f8", "toggle_download_symbols", "下载", show=True),
         Binding("ctrl+f", "focus_filter", "过滤", show=True, priority=True),
         Binding("f2", "export_results", "导出", show=True),
         Binding("f4", "copy_cell", "复制", show=True),
         Binding("f1", "show_help", "帮助", show=True),
         Binding("f3", "edit_symbol_dirs", "符号目录", show=True),
+        Binding("alt+left", "previous_page", "上页", show=False),
+        Binding("alt+right", "next_page", "下页", show=False),
         Binding("ctrl+l", "toggle_logs", "日志", show=False, priority=True),
         Binding("ctrl+c", "cancel_or_copy_cell", "取消/复制", show=False),
         Binding("ctrl+q", "quit", "退出", show=True),
@@ -352,6 +446,14 @@ class Vol3TuiApp(App[None]):
         self.config = config
         self.config_path = Path(config_path).expanduser()
         self.startup_warnings = list(startup_warnings)
+        self.preset_store: PresetStore | None = None
+        self._preset_warning = ""
+        try:
+            self.preset_store = PresetStore(
+                self.config_path.parent / DEFAULT_PRESET_FILENAME
+            )
+        except PresetError as exc:
+            self._preset_warning = f"参数预设不可用: {exc}"
         self.download_symbols = (
             config.download_symbols
             if download_symbols is None
@@ -370,6 +472,7 @@ class Vol3TuiApp(App[None]):
         self.vol2_service: Volatility2Service | None = None
         self._vol2_version = ""
         self._vol2_profiles: list[str] = []
+        self._vol2_global_options: dict[str, Any] = {}
         self._bootstrap_in_progress = False
         self._form_request = 0
         self._symbol_generation = 0
@@ -382,6 +485,10 @@ class Vol3TuiApp(App[None]):
         self.current_table: TableData | None = None
         self.current_job: PluginJob | None = None
         self.job_running = False
+        self.export_running = False
+        self._export_thread: threading.Thread | None = None
+        self._export_cancel_event: threading.Event | None = None
+        self._export_screen: ExportProgressScreen | None = None
         self._job_info: PluginInfo | None = None
         self._job_started_at = 0.0
         self._quick_map: list[PluginInfo] = []
@@ -410,6 +517,9 @@ class Vol3TuiApp(App[None]):
                         placeholder="如 Win7SP1x64",
                         id="vol2-profile",
                     )
+                with Horizontal(id="vol2-actions"):
+                    yield Button("内置 Profile…", id="vol2-profile-pick")
+                    yield Button("全局选项…", id="vol2-advanced")
                 yield ImageInfoPanel(id="image-info")
                 with TabbedContent(initial="tab-quick", id="plugin-tabs"):
                     with TabPane("快捷", id="tab-quick"):
@@ -492,11 +602,19 @@ class Vol3TuiApp(App[None]):
             self._log("info", "符号下载开关仅用于 Volatility 3；当前为 Volatility 2 引擎")
         for warning in self.startup_warnings:
             self._log("warning", warning)
+        if self._preset_warning:
+            self._log("warning", self._preset_warning)
+            self._notify(
+                self._preset_warning,
+                title="参数预设",
+                severity="warning",
+            )
         self._bootstrap_in_progress = True
         self._update_controls()
         self._bootstrap(self.engine)
 
     def on_unmount(self) -> None:
+        self._cancel_export()
         if self.current_job is not None:
             self.current_job.cancel()
         self._save_config(silent=True)
@@ -542,15 +660,26 @@ class Vol3TuiApp(App[None]):
             return self.detection.os
         return "unknown"
 
+    def _vol2_profile_known(self, profile: str) -> bool:
+        return not (
+            profile and self._vol2_profiles and profile not in self._vol2_profiles
+        )
+
+    def _vol2_runtime_label(self) -> str:
+        service = self.vol2_service
+        if service is None:
+            return ""
+        return "内置 Linux x86_64" if service.using_bundled else "外部 Vol2 命令"
+
     def _update_title(self) -> None:
         self.sub_title = f"{self._engine_label()} · {self.image_path.name}"
 
     def _apply_engine_widgets(self) -> None:
         self._update_title()
         try:
-            self.query_one("#vol2-bar", Horizontal).display = (
-                self.engine == ENGINE_VOL2
-            )
+            is_vol2 = self.engine == ENGINE_VOL2
+            self.query_one("#vol2-bar", Horizontal).display = is_vol2
+            self.query_one("#vol2-actions", Horizontal).display = is_vol2
             engine_select = self.query_one("#engine-select", Select)
             if engine_select.value != self.engine:
                 engine_select.value = self.engine
@@ -581,6 +710,7 @@ class Vol3TuiApp(App[None]):
             if self.engine == ENGINE_VOL2:
                 if not self._bootstrap_ready:
                     return
+                profile = self._current_vol2_profile()
                 panel.show_info(
                     image_path=self.image_path,
                     size=self.image_size,
@@ -588,7 +718,10 @@ class Vol3TuiApp(App[None]):
                     plugin_count=len(self.plugins),
                     engine=ENGINE_VOL2,
                     engine_version=self._vol2_version,
-                    profile=self._current_vol2_profile(),
+                    profile=profile,
+                    profile_known=self._vol2_profile_known(profile),
+                    runtime_label=self._vol2_runtime_label(),
+                    advanced_count=len(self._vol2_global_options),
                 )
                 return
             if self.symbol_status is None:
@@ -625,6 +758,7 @@ class Vol3TuiApp(App[None]):
         run_button.disabled = (
             not self._bootstrap_ready
             or self.job_running
+            or self.export_running
             or self.current_plugin is None
         )
         cancel_button.disabled = not (
@@ -633,19 +767,37 @@ class Vol3TuiApp(App[None]):
             and not self.current_job.cancel_requested
         )
         export_button.disabled = (
-            self.job_running or self.current_table is None
+            self.job_running
+            or self.export_running
+            or self.current_table is None
         )
         all_filter = self.query_one("#plugin-filter", Input)
         all_filter.disabled = not self._bootstrap_ready
         self.query_one("#category-filter", Select).disabled = not self._bootstrap_ready
         engine_select = self.query_one("#engine-select", Select)
-        engine_select.disabled = self._bootstrap_in_progress or self.job_running
+        engine_select.disabled = (
+            self._bootstrap_in_progress
+            or self.job_running
+            or self.export_running
+        )
         profile_input = self.query_one("#vol2-profile", Input)
         profile_input.disabled = (
             self.engine != ENGINE_VOL2
             or self._bootstrap_in_progress
             or self.job_running
+            or self.export_running
         )
+        vol2_controls_ready = (
+            self.engine == ENGINE_VOL2
+            and self._bootstrap_ready
+            and not self._bootstrap_in_progress
+            and not self.job_running
+            and not self.export_running
+        )
+        self.query_one("#vol2-profile-pick", Button).disabled = (
+            not vol2_controls_ready
+        )
+        self.query_one("#vol2-advanced", Button).disabled = not vol2_controls_ready
 
     def _switch_engine(self, engine: str) -> None:
         if engine not in (ENGINE_VOL3, ENGINE_VOL2) or engine == self.engine:
@@ -1031,7 +1183,37 @@ class Vol3TuiApp(App[None]):
                 severity="warning",
             )
             return
+        if self.current_table is not None:
+            target_label = (
+                "Volatility 2" if value == ENGINE_VOL2 else "Volatility 3"
+            )
+            self.push_screen(
+                ConfirmScreen(
+                    title="切换引擎？",
+                    message=(
+                        "切换引擎会清空当前结果和详情，并重新加载插件。\n\n"
+                        f"当前引擎: {self._engine_label()}\n"
+                        f"目标引擎: {target_label}"
+                    ),
+                    confirm_label="切换引擎",
+                    cancel_label="保留当前",
+                ),
+                callback=lambda confirmed: self._handle_engine_switch_confirmed(
+                    value, confirmed
+                ),
+            )
+            return
         self._switch_engine(value)
+
+    def _handle_engine_switch_confirmed(
+        self, target: str, confirmed: bool | None
+    ) -> None:
+        if not confirmed:
+            self._apply_engine_widgets()
+            return
+        if target == self.engine:
+            return
+        self._switch_engine(target)
 
     @on(Input.Changed, "#vol2-profile")
     def _handle_vol2_profile_changed(self, event: Input.Changed) -> None:
@@ -1042,6 +1224,113 @@ class Vol3TuiApp(App[None]):
         if self.engine == ENGINE_VOL2 and self._bootstrap_ready:
             self._refresh_image_info()
             self._populate_quick_plugins()
+
+    def _vol2_ui_guard(self) -> bool:
+        if self._modal_open():
+            return False
+        if self.engine != ENGINE_VOL2:
+            self._notify(
+                "该设置仅在 Volatility 2 引擎下可用。",
+                title="Volatility 2",
+                severity="warning",
+            )
+            return False
+        if self.job_running:
+            self._notify(
+                "Vol2 插件正在运行；请等待完成或取消后再修改设置。",
+                title="Volatility 2",
+                severity="warning",
+            )
+            return False
+        if not self._bootstrap_ready or self._bootstrap_in_progress:
+            self._notify("Vol2 插件仍在加载，请稍候。", severity="warning")
+            return False
+        return True
+
+    def _open_vol2_profile_picker(self) -> None:
+        if not self._vol2_ui_guard():
+            return
+        if not self._vol2_profiles:
+            self._notify(
+                "当前 Vol2 没有返回内置 profile；可在左侧输入自定义名称。",
+                title="Volatility 2",
+                severity="warning",
+            )
+            return
+        self.push_screen(
+            ProfilePickerScreen(
+                self._vol2_profiles, current=self._current_vol2_profile()
+            ),
+            callback=self._handle_vol2_profile_picked,
+        )
+
+    def _handle_vol2_profile_picked(self, profile: str | None) -> None:
+        if profile is None or self.engine != ENGINE_VOL2:
+            return
+        value = str(profile).strip()
+        if not value or value == self._current_vol2_profile():
+            return
+        try:
+            self.query_one("#vol2-profile", Input).value = value
+        except Exception:
+            return
+        self._log("info", f"Vol2 Profile 已选择: {value}")
+
+    @on(Button.Pressed, "#vol2-profile-pick")
+    def _profile_pick_button_pressed(self, event: Button.Pressed) -> None:
+        self._open_vol2_profile_picker()
+
+    def _open_vol2_advanced_options(self) -> None:
+        if not self._vol2_ui_guard():
+            return
+        specs = vol2_advanced_specs(self._vol2_global_options)
+        self.push_screen(
+            ParameterFormScreen(
+                None,
+                specs,
+                title="Volatility 2 全局选项（本次会话）",
+                subtitle=(
+                    "仅影响本次会话后续的 Vol2 插件；留空/关闭表示不传。"
+                    "这些选项通常用于自动检测失败时手动指定地址。"
+                ),
+            ),
+            callback=self._handle_vol2_advanced_result,
+        )
+
+    def _handle_vol2_advanced_result(
+        self, result: dict[str, object] | None
+    ) -> None:
+        if result is None:
+            return
+        try:
+            normalized = normalize_vol2_global_options(result)
+        except Volatility2Error as exc:
+            self._log("error", f"Vol2 全局选项无效: {exc}")
+            self._notify(str(exc), title="Volatility 2", severity="error")
+            return
+        self._vol2_global_options = normalized
+        if normalized:
+            shown = ", ".join(
+                f"{name}={value}" for name, value in normalized.items()
+            )
+            self._log("info", f"Vol2 全局选项已更新（仅本次会话）: {shown}")
+            self._notify(
+                f"已启用 {len(normalized)} 项 Vol2 全局选项（仅本次会话）。",
+                title="Volatility 2",
+                severity="information",
+            )
+        else:
+            self._log("info", "Vol2 全局选项已清空（仅本次会话）")
+            self._notify(
+                "Vol2 全局选项已清空。",
+                title="Volatility 2",
+                severity="information",
+            )
+        self._refresh_image_info()
+
+    @on(Button.Pressed, "#vol2-advanced")
+    def _advanced_options_button_pressed(self, event: Button.Pressed) -> None:
+        self._open_vol2_advanced_options()
 
     @on(OptionList.OptionSelected, "#quick-list")
     def _handle_quick_selected(self, event: OptionList.OptionSelected) -> None:
@@ -1101,7 +1390,12 @@ class Vol3TuiApp(App[None]):
         self, plugin: PluginInfo, specs: Sequence[ParameterSpec]
     ) -> None:
         self.push_screen(
-            ParameterFormScreen(plugin, specs),
+            ParameterFormScreen(
+                plugin,
+                specs,
+                preset_store=self.preset_store,
+                preset_scope=self.engine,
+            ),
             callback=lambda result: self._handle_form_result(plugin, result),
         )
 
@@ -1207,9 +1501,11 @@ class Vol3TuiApp(App[None]):
 
         vol2_argv: tuple[str, ...] = ()
         vol2_profile = ""
+        vol2_global_options: dict[str, Any] = {}
         if self.engine == ENGINE_VOL2 and self.vol2_service is not None:
             vol2_argv = self.vol2_service.base_argv
             vol2_profile = self._current_vol2_profile()
+            vol2_global_options = dict(self._vol2_global_options)
             self.vol2_service.profile = vol2_profile
         job = PluginJob(
             image_path=self.image_path,
@@ -1223,6 +1519,7 @@ class Vol3TuiApp(App[None]):
             engine=self.engine,
             vol2_argv=vol2_argv,
             vol2_profile=vol2_profile,
+            vol2_global_options=vol2_global_options,
         )
         # Spawn from the UI/event-loop thread, then only read the queue from the
         # Textual worker thread. Starting multiprocessing from arbitrary threads
@@ -1251,6 +1548,8 @@ class Vol3TuiApp(App[None]):
         else:
             self._log("info", f"运行插件 {plugin.shortcut}（后台子进程）")
         self._log("info", f"  参数: {params}")
+        if vol2_global_options:
+            self._log("info", f"  Vol2 全局选项: {vol2_global_options}")
         self._run_job_worker(job, plugin)
 
     @work(thread=True, exclusive=True, group="plugin", name="run-plugin")
@@ -1488,11 +1787,129 @@ class Vol3TuiApp(App[None]):
             return
         self.query_one("#results-panel", ResultsPanel).focus_filter()
 
+    def action_focus_engine(self) -> None:
+        if self._modal_open():
+            return
+        select = self.query_one("#engine-select", Select)
+        if select.disabled:
+            self._notify(
+                "引擎正在初始化或插件正在运行，暂时不能切换。",
+                title="引擎",
+                severity="warning",
+            )
+            return
+        self.set_focus(select)
+
+    def action_toggle_download_symbols(self) -> None:
+        if not self._action_guard():
+            return
+        if self.engine != ENGINE_VOL3:
+            self._notify(
+                "符号下载模式仅适用于 Volatility 3 引擎。",
+                title="Volatility 2",
+                severity="warning",
+            )
+            return
+        if self.job_running:
+            self._notify(
+                "插件正在运行；请等待完成或取消后再切换下载模式。",
+                title="符号下载",
+                severity="warning",
+            )
+            return
+        target = not self.download_symbols
+        if target:
+            screen = ConfirmScreen(
+                title="启用符号下载？（仅本次会话）",
+                message=(
+                    "本次会话将允许 Volatility 3 在需要时联网下载其支持的符号"
+                    "（目前主要是 Windows PDB）。\n\n"
+                    "• 不会写入配置；退出后恢复启动时的设置。\n"
+                    "• 只有运行需要符号且本地缺失的插件时才可能联网。\n"
+                    "• 建议先通过 --symbol-dirs 指定可写符号目录。\n"
+                    "• Linux/macOS 的 ISF 仍需匹配的本地文件。"
+                ),
+                confirm_label="启用下载",
+                cancel_label="保持离线",
+                danger=True,
+            )
+        else:
+            screen = ConfirmScreen(
+                title="关闭符号下载？（仅本次会话）",
+                message=(
+                    "本次会话将恢复离线模式，不再允许 Volatility 3 自动下载符号。"
+                    "\n\n不会修改配置文件；退出后恢复启动时的设置。"
+                ),
+                confirm_label="关闭下载",
+                cancel_label="取消",
+            )
+        self.push_screen(
+            screen,
+            callback=lambda confirmed: self._handle_download_toggle_confirmed(
+                target, confirmed
+            ),
+        )
+
+    def _handle_download_toggle_confirmed(
+        self, target: bool, confirmed: bool | None
+    ) -> None:
+        if not confirmed or self.engine != ENGINE_VOL3 or self.job_running:
+            return
+        if self.download_symbols == target:
+            return
+        self.download_symbols = target
+        if target:
+            self._log(
+                "warning",
+                "符号下载模式（本次会话）: 已开启；仅主要支持 Windows PDB，"
+                "退出后恢复启动设置",
+            )
+            self._notify(
+                "本次会话已允许符号联网下载（不写入配置）。",
+                title="符号下载",
+                severity="warning",
+            )
+        else:
+            self._log(
+                "info",
+                "符号下载模式（本次会话）: 已关闭；恢复离线模式，退出后恢复启动设置",
+            )
+            self._notify(
+                "本次会话已切回离线模式（不写入配置）。",
+                title="符号下载",
+                severity="information",
+            )
+        self._refresh_image_info()
+        self._update_controls()
+
+    def _focus_results_table(self) -> None:
+        try:
+            self.set_focus(self.query_one("#results-table", DataTable))
+        except Exception:
+            pass
+
+    def action_previous_page(self) -> None:
+        if self._action_guard() and self.current_table is not None:
+            if self.query_one("#results-panel", ResultsPanel).previous_page():
+                self._focus_results_table()
+
+    def action_next_page(self) -> None:
+        if self._action_guard() and self.current_table is not None:
+            if self.query_one("#results-panel", ResultsPanel).next_page():
+                self._focus_results_table()
+
     def action_export_results(self) -> None:
         if not self._action_guard():
             return
         if self.job_running:
             self._notify("插件正在运行；请等待完成或取消后再导出。", severity="warning")
+            return
+        if self.export_running:
+            self._notify(
+                "已有导出任务正在运行；请等待完成或取消。",
+                title="导出",
+                severity="warning",
+            )
             return
         if self.current_plugin is None or self.current_table is None:
             self._notify("没有可导出的结果；请先运行插件。", severity="warning")
@@ -1510,7 +1927,18 @@ class Vol3TuiApp(App[None]):
         )
 
     def _handle_export_result(self, request: ExportRequest | None) -> None:
-        if request is None or self.current_plugin is None or self.current_table is None:
+        if (
+            request is None
+            or self.current_plugin is None
+            or self.current_table is None
+        ):
+            return
+        if self.export_running:
+            self._notify(
+                "已有导出任务正在运行；请等待完成或取消。",
+                title="导出",
+                severity="warning",
+            )
             return
         panel = self.query_one("#results-panel", ResultsPanel)
         table = panel.table_for_export(request.filtered_only)
@@ -1526,6 +1954,80 @@ class Vol3TuiApp(App[None]):
         }
         if self.engine == ENGINE_VOL2:
             metadata["profile"] = self._current_vol2_profile()
+            if self._vol2_global_options:
+                metadata["vol2_global_options"] = dict(
+                    self._vol2_global_options
+                )
+
+        cancel_event = threading.Event()
+        screen = ExportProgressScreen(
+            path=request.path,
+            format_name=request.format,
+            total_rows=table.row_count,
+            cancel_event=cancel_event,
+        )
+        self.export_running = True
+        self._export_cancel_event = cancel_event
+        self._export_screen = screen
+        self._export_thread = None
+        self._update_controls()
+        self.push_screen(screen)
+        self.call_after_refresh(
+            self._start_export_worker,
+            table,
+            request,
+            metadata,
+            screen,
+            cancel_event,
+        )
+
+    def _cancel_export(self) -> None:
+        event = self._export_cancel_event
+        if event is not None:
+            event.set()
+
+    def _start_export_worker(
+        self,
+        table: Any,
+        request: ExportRequest,
+        metadata: dict[str, Any],
+        screen: ExportProgressScreen,
+        cancel_event: threading.Event,
+    ) -> None:
+        if not self.export_running or self._export_screen is not screen:
+            return
+        thread = threading.Thread(
+            target=self._export_thread_main,
+            args=(table, request, metadata, screen, cancel_event),
+            name="vol3-tui-export",
+            daemon=True,
+        )
+        self._export_thread = thread
+        thread.start()
+
+    def _export_thread_main(
+        self,
+        table: Any,
+        request: ExportRequest,
+        metadata: dict[str, Any],
+        screen: ExportProgressScreen,
+        cancel_event: threading.Event,
+    ) -> None:
+        last_emit = 0.0
+
+        def report_progress(completed: int, total: int) -> None:
+            nonlocal last_emit
+            now = time.monotonic()
+            if completed not in (0, total) and now - last_emit < 0.12:
+                return
+            last_emit = now
+            try:
+                self.call_from_thread(
+                    self._update_export_progress, screen, completed, total
+                )
+            except Exception:
+                pass
+
         try:
             written = export_table(
                 table,
@@ -1533,26 +2035,76 @@ class Vol3TuiApp(App[None]):
                 request.format,
                 overwrite=request.overwrite,
                 metadata=metadata,
+                progress=report_progress,
+                cancel_event=cancel_event,
             )
+        except ExportCancelled:
+            outcome = ("cancelled", None, "")
         except (ExportError, OSError) as exc:
-            self._log("error", f"导出失败: {exc}")
-            self._notify(str(exc), title="导出失败", severity="error")
-            return
+            outcome = ("error", None, str(exc))
         except Exception as exc:
-            self._log("error", f"导出失败: {type(exc).__name__}: {exc}")
-            self._notify(f"导出失败: {exc}", title="导出失败", severity="error")
+            outcome = ("error", None, f"{type(exc).__name__}: {exc}")
+        else:
+            outcome = ("success", str(written), "")
+        try:
+            self.call_from_thread(
+                self._finish_export, screen, outcome[0], outcome[1], outcome[2]
+            )
+        except Exception:
+            pass
+
+    def _update_export_progress(
+        self,
+        screen: ExportProgressScreen,
+        completed: int,
+        total: int,
+    ) -> None:
+        if not self.export_running or self._export_screen is not screen:
             return
-        self._log(
-            "success",
-            f"已导出 {table.row_count} 行（{request.format.upper()}）到 {written}",
-        )
-        self._notify(
-            f"已导出 {table.row_count} 行到 {written}",
-            title="导出完成",
-            severity="information",
-        )
-        self.config.export_dir = str(written.parent)
-        self._save_config()
+        screen.update_progress(completed, total)
+
+    def _finish_export(
+        self,
+        screen: ExportProgressScreen,
+        outcome: str,
+        written: str | None,
+        message: str,
+    ) -> None:
+        if self._export_screen is not screen:
+            return
+        self.export_running = False
+        self._export_thread = None
+        self._export_cancel_event = None
+        self._export_screen = None
+        try:
+            if self.screen is screen:
+                screen.dismiss(None)
+        except Exception:
+            pass
+        if outcome == "success" and written:
+            self._log(
+                "success",
+                f"已导出 {screen.total_rows} 行（{screen.format_name.upper()}）"
+                f"到 {written}",
+            )
+            self._notify(
+                f"已导出 {screen.total_rows} 行到 {written}",
+                title="导出完成",
+                severity="information",
+            )
+            self.config.export_dir = str(Path(written).parent)
+            self._save_config()
+        elif outcome == "cancelled":
+            self._log("info", "导出已取消；未写入目标文件")
+            self._notify(
+                "导出已取消；未写入目标文件。",
+                title="导出已取消",
+                severity="information",
+            )
+        else:
+            self._log("error", f"导出失败: {message}")
+            self._notify(message, title="导出失败", severity="error")
+        self._update_controls()
 
     def action_show_help(self) -> None:
         if not self._action_guard():
@@ -1603,9 +2155,15 @@ class Vol3TuiApp(App[None]):
         if panel.display:
             self._log("info", "日志面板已显示")
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         if self.current_job is not None:
             self.current_job.cancel()
+        self._cancel_export()
+        thread = self._export_thread
+        if thread is not None and thread.is_alive():
+            # Keep the event loop alive so the worker can deliver its cleanup
+            # callback and the final atomic rename or temporary-file removal.
+            await asyncio.to_thread(thread.join, 5.0)
         self._save_config(silent=True)
         self.exit()
 
